@@ -52,7 +52,7 @@ png_get_rows(const png_struct *png_ptr, const png_info *info_ptr)
    if (png_ptr != NULL && info_ptr != NULL)
       return info_ptr->row_pointers;
 
-   return 0;
+   return 0; /* NULL on bad args, by contract (declared _Nullable) */
 }
 #endif
 
@@ -493,7 +493,7 @@ png_get_signature(const png_struct *png_ptr, const png_info *info_ptr)
    if (png_ptr != NULL && info_ptr != NULL)
       return info_ptr->signature;
 
-   return NULL;
+   return NULL; /* NULL on bad args, by contract (declared _Nullable) */
 }
 #endif
 
@@ -716,8 +716,8 @@ png_get_sRGB(const png_struct *png_ptr, const png_info *info_ptr,
 #ifdef PNG_iCCP_SUPPORTED
 png_uint_32
 png_get_iCCP(const png_struct *png_ptr, png_info *info_ptr,
-    char **name, int *compression_type,
-    png_byte **profile, png_uint_32 *proflen)
+    char * PNG_NULLABLE *name, int *compression_type,
+    png_byte * PNG_NULLABLE *profile, png_uint_32 *proflen)
 {
    png_debug1(1, "in %s retrieval function", "iCCP");
 
@@ -743,7 +743,7 @@ png_get_iCCP(const png_struct *png_ptr, png_info *info_ptr,
 #ifdef PNG_sPLT_SUPPORTED
 int
 png_get_sPLT(const png_struct *png_ptr, png_info *info_ptr,
-    png_sPLT_t **spalettes)
+    png_sPLT_t * PNG_NULLABLE *spalettes)
 {
    png_debug1(1, "in %s retrieval function", "sPLT");
 
@@ -890,7 +890,7 @@ png_get_mDCV(const png_struct *png_ptr, const png_info *info_ptr,
 #ifdef PNG_eXIf_SUPPORTED
 png_uint_32
 png_get_eXIf_1(const png_struct *png_ptr, const png_info *info_ptr,
-    png_uint_32 *num_exif, png_byte **exif)
+    png_uint_32 *num_exif, png_byte * PNG_NULLABLE *exif)
 {
    png_debug1(1, "in %s retrieval function", "eXIf");
 
@@ -909,7 +909,7 @@ png_get_eXIf_1(const png_struct *png_ptr, const png_info *info_ptr,
 #ifdef PNG_hIST_SUPPORTED
 png_uint_32
 png_get_hIST(const png_struct *png_ptr, png_info *info_ptr,
-    png_uint_16 **hist)
+    png_uint_16 * PNG_NULLABLE *hist)
 {
    png_debug1(1, "in %s retrieval function", "hIST");
 
@@ -992,8 +992,8 @@ png_get_oFFs(const png_struct *png_ptr, const png_info *info_ptr,
 #ifdef PNG_pCAL_SUPPORTED
 png_uint_32
 png_get_pCAL(const png_struct *png_ptr, png_info *info_ptr,
-    char **purpose, png_int_32 *X0, png_int_32 *X1, int *type, int *nparams,
-    char **units, char ***params)
+    char * PNG_NULLABLE *purpose, png_int_32 *X0, png_int_32 *X1, int *type, int *nparams,
+    char * PNG_NULLABLE *units, char ** PNG_NULLABLE *params)
 {
    png_debug1(1, "in %s retrieval function", "pCAL");
 
@@ -1034,9 +1034,8 @@ png_get_sCAL_fixed(const png_struct *png_ptr, const png_info *info_ptr,
        * if neither floating point APIs nor internal floating point arithmetic
        * are enabled.
        */
-      *width = png_fixed(png_ptr, atof(info_ptr->scal_s_width), "sCAL width");
-      *height = png_fixed(png_ptr, atof(info_ptr->scal_s_height),
-          "sCAL height");
+      PNG_UNSAFE_BEGIN *width = png_fixed(png_ptr, atof(info_ptr->scal_s_width), "sCAL width"); PNG_UNSAFE_END; /* scal strings are NUL-terminated */
+      PNG_UNSAFE_BEGIN *height = png_fixed(png_ptr, atof(info_ptr->scal_s_height), "sCAL height"); PNG_UNSAFE_END; /* NUL-terminated */
       return PNG_INFO_sCAL;
    }
 
@@ -1055,8 +1054,8 @@ png_get_sCAL(const png_struct *png_ptr, const png_info *info_ptr,
        (info_ptr->valid & PNG_INFO_sCAL) != 0)
    {
       *unit = info_ptr->scal_unit;
-      *width = atof(info_ptr->scal_s_width);
-      *height = atof(info_ptr->scal_s_height);
+      PNG_UNSAFE_BEGIN *width = atof(info_ptr->scal_s_width); PNG_UNSAFE_END; /* NUL-terminated */
+      PNG_UNSAFE_BEGIN *height = atof(info_ptr->scal_s_height); PNG_UNSAFE_END; /* NUL-terminated */
       return PNG_INFO_sCAL;
    }
 
@@ -1073,8 +1072,8 @@ png_get_sCAL_s(const png_struct *png_ptr, const png_info *info_ptr,
        (info_ptr->valid & PNG_INFO_sCAL) != 0)
    {
       *unit = info_ptr->scal_unit;
-      *width = info_ptr->scal_s_width;
-      *height = info_ptr->scal_s_height;
+      PNG_UNSAFE_BEGIN *width = info_ptr->scal_s_width; PNG_UNSAFE_END; /* may be NULL */
+      PNG_UNSAFE_BEGIN *height = info_ptr->scal_s_height; PNG_UNSAFE_END; /* may be NULL */
       return PNG_INFO_sCAL;
    }
 
@@ -1156,7 +1155,7 @@ png_get_sBIT(const png_struct *png_ptr, png_info *info_ptr,
 #ifdef PNG_TEXT_SUPPORTED
 int
 png_get_text(const png_struct *png_ptr, png_info *info_ptr,
-    png_text **text_ptr, int *num_text)
+    png_text * PNG_NULLABLE *text_ptr, int *num_text)
 {
    if (png_ptr != NULL && info_ptr != NULL && info_ptr->num_text > 0)
    {
@@ -1200,7 +1199,7 @@ png_get_tIME(const png_struct *png_ptr, png_info *info_ptr,
 #ifdef PNG_tRNS_SUPPORTED
 png_uint_32
 png_get_tRNS(const png_struct *png_ptr, png_info *info_ptr,
-    png_byte **trans_alpha, int *num_trans, png_color_16 **trans_color)
+    png_byte * PNG_NULLABLE *trans_alpha, int *num_trans, png_color_16 **trans_color)
 {
    png_uint_32 retval = 0;
 
@@ -1247,7 +1246,7 @@ png_get_tRNS(const png_struct *png_ptr, png_info *info_ptr,
 #ifdef PNG_STORE_UNKNOWN_CHUNKS_SUPPORTED
 int
 png_get_unknown_chunks(const png_struct *png_ptr, png_info *info_ptr,
-    png_unknown_chunk **unknowns)
+    png_unknown_chunk * PNG_NULLABLE *unknowns)
 {
    if (png_ptr != NULL && info_ptr != NULL && unknowns != NULL)
    {
@@ -1271,7 +1270,7 @@ png_get_rgb_to_gray_status(const png_struct *png_ptr)
 void *
 png_get_user_chunk_ptr(const png_struct *png_ptr)
 {
-   return (png_ptr ? png_ptr->user_chunk_ptr : NULL);
+   return (png_ptr ? png_ptr->user_chunk_ptr : NULL); /* may be NULL (declared _Nullable) */
 }
 #endif
 

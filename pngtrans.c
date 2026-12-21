@@ -290,13 +290,18 @@ void /* PRIVATE */
 png_do_invert(png_row_info *row_info, png_byte *row)
 {
    png_debug(1, "in png_do_invert");
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
   /* This test removed from libpng version 1.0.13 and 1.2.0:
    *   if (row_info->bit_depth == 1 &&
    */
    if (row_info->color_type == PNG_COLOR_TYPE_GRAY)
    {
-      png_byte *rp = row;
+      png_byte *rp = rrow;
       size_t i;
       size_t istop = row_info->rowbytes;
 
@@ -310,7 +315,7 @@ png_do_invert(png_row_info *row_info, png_byte *row)
    else if (row_info->color_type == PNG_COLOR_TYPE_GRAY_ALPHA &&
       row_info->bit_depth == 8)
    {
-      png_byte *rp = row;
+      png_byte *rp = rrow;
       size_t i;
       size_t istop = row_info->rowbytes;
 
@@ -325,7 +330,7 @@ png_do_invert(png_row_info *row_info, png_byte *row)
    else if (row_info->color_type == PNG_COLOR_TYPE_GRAY_ALPHA &&
       row_info->bit_depth == 16)
    {
-      png_byte *rp = row;
+      png_byte *rp = rrow;
       size_t i;
       size_t istop = row_info->rowbytes;
 
@@ -347,10 +352,15 @@ void /* PRIVATE */
 png_do_swap(png_row_info *row_info, png_byte *row)
 {
    png_debug(1, "in png_do_swap");
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    if (row_info->bit_depth == 16)
    {
-      png_byte *rp = row;
+      png_byte *rp = rrow;
       png_uint_32 i;
       png_uint_32 istop= row_info->width * row_info->channels;
 
@@ -483,12 +493,24 @@ void /* PRIVATE */
 png_do_packswap(png_row_info *row_info, png_byte *row)
 {
    png_debug(1, "in png_do_packswap");
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    if (row_info->bit_depth < 8)
    {
       const png_byte *table;
+#ifdef __SAFE_C__
+      /* Keep the cursors bounded so the loop compares inside the forged view;
+       * a plain 'row_end' at the view end would trap on bounded->plain cast. */
+      png_byte * __bidi_indexable rp;
+      png_byte * __bidi_indexable row_end = rrow + row_info->rowbytes;
+#else
       png_byte *rp;
-      png_byte *row_end = row + row_info->rowbytes;
+      png_byte *row_end = rrow + row_info->rowbytes;
+#endif
 
       if (row_info->bit_depth == 1)
          table = onebppswaptable;
@@ -502,7 +524,7 @@ png_do_packswap(png_row_info *row_info, png_byte *row)
       else
          return;
 
-      for (rp = row; rp < row_end; rp++)
+      for (rp = rrow; rp < row_end; rp++)
          *rp = table[*rp];
    }
 }
@@ -521,9 +543,22 @@ png_do_packswap(png_row_info *row_info, png_byte *row)
 void /* PRIVATE */
 png_do_strip_channel(png_row_info *row_info, png_byte *row, int at_start)
 {
-   png_byte *sp = row; /* source pointer */
-   png_byte *dp = row; /* destination pointer */
-   png_byte *ep = row + row_info->rowbytes; /* One beyond end of row */
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
+#ifdef __SAFE_C__
+   /* Bounded cursors: 'ep' sits at the view end, so a plain pointer there
+    * would trap on bounded->plain cast; compare inside the view instead. */
+   png_byte * __bidi_indexable sp = rrow; /* source pointer */
+   png_byte * __bidi_indexable dp = rrow; /* destination pointer */
+   png_byte * __bidi_indexable ep = rrow + row_info->rowbytes; /* One beyond end of row */
+#else
+   png_byte *sp = rrow; /* source pointer */
+   png_byte *dp = rrow; /* destination pointer */
+   png_byte *ep = rrow + row_info->rowbytes; /* One beyond end of row */
+#endif
 
    png_debug(1, "in png_do_strip_channel");
 
@@ -648,6 +683,11 @@ void /* PRIVATE */
 png_do_bgr(png_row_info *row_info, png_byte *row)
 {
    png_debug(1, "in png_do_bgr");
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    if ((row_info->color_type & PNG_COLOR_MASK_COLOR) != 0)
    {
@@ -659,7 +699,7 @@ png_do_bgr(png_row_info *row_info, png_byte *row)
             png_byte *rp;
             png_uint_32 i;
 
-            for (i = 0, rp = row; i < row_width; i++, rp += 3)
+            for (i = 0, rp = rrow; i < row_width; i++, rp += 3)
             {
                png_byte save = *rp;
                *rp = *(rp + 2);
@@ -672,7 +712,7 @@ png_do_bgr(png_row_info *row_info, png_byte *row)
             png_byte *rp;
             png_uint_32 i;
 
-            for (i = 0, rp = row; i < row_width; i++, rp += 4)
+            for (i = 0, rp = rrow; i < row_width; i++, rp += 4)
             {
                png_byte save = *rp;
                *rp = *(rp + 2);
@@ -689,7 +729,7 @@ png_do_bgr(png_row_info *row_info, png_byte *row)
             png_byte *rp;
             png_uint_32 i;
 
-            for (i = 0, rp = row; i < row_width; i++, rp += 6)
+            for (i = 0, rp = rrow; i < row_width; i++, rp += 6)
             {
                png_byte save = *rp;
                *rp = *(rp + 4);
@@ -705,7 +745,7 @@ png_do_bgr(png_row_info *row_info, png_byte *row)
             png_byte *rp;
             png_uint_32 i;
 
-            for (i = 0, rp = row; i < row_width; i++, rp += 8)
+            for (i = 0, rp = rrow; i < row_width; i++, rp += 8)
             {
                png_byte save = *rp;
                *rp = *(rp + 4);
@@ -739,7 +779,18 @@ png_do_check_palette_indexes(png_struct *png_ptr, png_row_info *row_info)
        * forms produced on either GCC or MSVC.
        */
       int padding = PNG_PADBITS(row_info->pixel_depth, row_info->width);
+#ifdef __SAFE_C__
+      /* The loops below dereference rp at row_buf[rowbytes] on their first
+       * iteration.  row_buf sits 31 bytes into the big_row_buf allocation
+       * (row_bytes + 48 bytes), so the byte at index rowbytes is genuinely
+       * allocated (17 bytes of padding after); forge a view covering it.
+       */
+      png_byte * __bidi_indexable rpv = png_row_view(png_ptr->row_buf,
+          row_info->rowbytes + 1);
+      png_byte *rp = rpv + row_info->rowbytes;
+#else
       png_byte *rp = png_ptr->row_buf + row_info->rowbytes;
+#endif
 
       switch (row_info->bit_depth)
       {
@@ -864,7 +915,7 @@ void *
 png_get_user_transform_ptr(const png_struct *png_ptr)
 {
    if (png_ptr == NULL)
-      return NULL;
+      return NULL; /* NULL on bad args (declared _Nullable) */
 
    return png_ptr->user_transform_ptr;
 }

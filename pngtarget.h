@@ -80,9 +80,14 @@
 #ifdef PNG_TARGET_SPECIFIC_CODE_SUPPORTED /* from pnglibconf.h */
 #  ifdef PNG_READ_SUPPORTED /* checked here as a convenience */
 #     include "arm/check.h"
+#  ifndef __SAFE_C__
+     /* The ARM64 NEON kernels are ported to Safe C 0.5.27.  Keep the other
+      * architectures' unchecked assembly paths disabled until their cursor
+      * contracts have been ported as well. */
 #     include "intel/check.h"
 #     include "mips/check.h"
 #     include "powerpc/check.h"
+#  endif
 #endif
 #endif /* PNG_TARGET_SPECIFIC_CODE_SUPPORTED */
 

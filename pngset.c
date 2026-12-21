@@ -319,7 +319,7 @@ void
 png_set_eXIf_1(const png_struct *png_ptr, png_info *info_ptr,
     png_uint_32 num_exif, png_byte *exif)
 {
-   png_byte *new_exif;
+   png_byte * PNG_SINGLE new_exif;
 
    png_debug1(1, "in %s storage function", "eXIf");
 
@@ -328,7 +328,7 @@ png_set_eXIf_1(const png_struct *png_ptr, png_info *info_ptr,
        exif == NULL)
       return;
 
-   new_exif = png_voidcast(png_byte *, png_malloc_warn(png_ptr, num_exif));
+   new_exif = png_alloc_bytes(png_malloc_warn(png_ptr, num_exif));
 
    if (new_exif == NULL)
    {
@@ -336,7 +336,7 @@ png_set_eXIf_1(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memcpy(new_exif, exif, (size_t)num_exif);
+   PNG_MEMCPY_TO(new_exif, exif, (size_t)num_exif); /* Trusts: new_exif is the fresh num_exif-byte allocation, exif holds num_exif bytes (caller contract) */
 
    png_free_data(png_ptr, info_ptr, PNG_FREE_EXIF, 0);
 
@@ -396,8 +396,8 @@ png_set_hIST(const png_struct *png_ptr, png_info *info_ptr,
    /* Snapshot the caller's hist before freeing, in case it points to
     * info_ptr->hist (getter-to-setter aliasing).
     */
-   memcpy(safe_hist, hist, (unsigned int)info_ptr->num_palette *
-       (sizeof (png_uint_16)));
+   PNG_MEMCPY_TO(safe_hist, hist, (unsigned int)info_ptr->num_palette *
+       (sizeof (png_uint_16))); /* Trusts: safe_hist is a local array of PNG_MAX_PALETTE_LENGTH, num_palette <= that */
    hist = safe_hist;
 
    png_free_data(png_ptr, info_ptr, PNG_FREE_HIST, 0);
@@ -405,7 +405,7 @@ png_set_hIST(const png_struct *png_ptr, png_info *info_ptr,
    /* Changed from info->num_palette to PNG_MAX_PALETTE_LENGTH in
     * version 1.2.1
     */
-   info_ptr->hist = png_voidcast(png_uint_16 *, png_malloc_warn(png_ptr,
+   info_ptr->hist = png_alloc_u16(png_malloc_warn(png_ptr,
        PNG_MAX_PALETTE_LENGTH * (sizeof (png_uint_16))));
 
    if (info_ptr->hist == NULL)
@@ -414,8 +414,15 @@ png_set_hIST(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
+#ifdef __SAFE_C__
+   { png_uint_16 * __bidi_indexable hv; const png_uint_16 * __bidi_indexable sv;
+     PNG_UNSAFE_BEGIN hv = __unsafe_forge_bidi_indexable(png_uint_16 *,  info_ptr->hist, ((size_t)(((size_t)(info_ptr->num_palette))) * sizeof(*((png_uint_16 *)0)))); PNG_UNSAFE_END;
+     PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(const png_uint_16 *,  hist, ((size_t)(((size_t)(info_ptr->num_palette))) * sizeof(*((const png_uint_16 *)0)))); PNG_UNSAFE_END;
+     for (i = 0; i < info_ptr->num_palette; i++) hv[i] = sv[i]; }
+#else
    for (i = 0; i < info_ptr->num_palette; i++)
       info_ptr->hist[i] = hist[i];
+#endif
 
    info_ptr->free_me |= PNG_FREE_HIST;
    info_ptr->valid |= PNG_INFO_hIST;
@@ -494,6 +501,12 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
 {
    size_t length;
    int i;
+#ifdef __SAFE_C__
+   char ** __bidi_indexable pv;
+   PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(char **,  params, ((size_t)(((size_t)((size_t)nparams))) * sizeof(*((char **)0)))); PNG_UNSAFE_END; /* caller array of nparams strings */
+#else
+   char **pv = params;
+#endif
 
    png_debug1(1, "in %s storage function", "pCAL");
 
@@ -525,8 +538,20 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
    /* Validate params[nparams] */
    for (i=0; i<nparams; ++i)
    {
+#ifdef __SAFE_C__
+      char * __null_terminated pi;
+      PNG_UNSAFE_BEGIN pi = pv[i]; PNG_UNSAFE_END;
+#endif
+#ifdef __SAFE_C__
+      if (pv[i] == NULL ||
+#else
       if (params[i] == NULL ||
-          !png_check_fp_string(params[i], strlen(params[i])))
+#endif
+#ifdef __SAFE_C__
+          !png_check_fp_string(pi, png_str_len_const(pi)))
+#else
+          !png_check_fp_string(params[i], png_str_len(params[i])))
+#endif
       {
          png_chunk_report(png_ptr, "Invalid format for pCAL parameter",
                PNG_CHUNK_WRITE_ERROR);
@@ -534,8 +559,7 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
       }
    }
 
-   info_ptr->pcal_purpose = png_voidcast(char *,
-       png_malloc_warn(png_ptr, length));
+   info_ptr->pcal_purpose = png_alloc_chars(png_malloc_warn(png_ptr, length));
 
    if (info_ptr->pcal_purpose == NULL)
    {
@@ -544,7 +568,7 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memcpy(info_ptr->pcal_purpose, purpose, length);
+   PNG_MEMCPY_TO(info_ptr->pcal_purpose, purpose, length); /* Trusts: pcal_purpose is the fresh length-byte allocation; length = strlen(purpose)+1 */
 
    info_ptr->free_me |= PNG_FREE_PCAL;
 
@@ -558,8 +582,7 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
    png_debug1(3, "allocating units for info (%lu bytes)",
        (unsigned long)length);
 
-   info_ptr->pcal_units = png_voidcast(char *,
-       png_malloc_warn(png_ptr, length));
+   info_ptr->pcal_units = png_alloc_chars(png_malloc_warn(png_ptr, length));
 
    if (info_ptr->pcal_units == NULL)
    {
@@ -567,9 +590,9 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memcpy(info_ptr->pcal_units, units, length);
+   PNG_MEMCPY_TO(info_ptr->pcal_units, units, length); /* Trusts: pcal_units is the fresh length-byte allocation; length = strlen(units)+1 */
 
-   info_ptr->pcal_params = png_voidcast(char **, png_malloc_warn(png_ptr,
+   info_ptr->pcal_params = png_alloc_charpp(png_malloc_warn(png_ptr,
        (size_t)(((unsigned int)nparams + 1) * (sizeof (char *)))));
 
    if (info_ptr->pcal_params == NULL)
@@ -578,24 +601,45 @@ png_set_pCAL(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memset(info_ptr->pcal_params, 0, ((unsigned int)nparams + 1) *
-       (sizeof (char *)));
+   PNG_MEMSET_TO(info_ptr->pcal_params, 0, ((unsigned int)nparams + 1) * (sizeof (char *)));
 
+#ifdef __SAFE_C__
+   char ** __bidi_indexable pp;
+   /* Forge the fresh allocation as bytes, then cast to the element type
+    * (the skill's rule: a fresh allocation forges cleanly only as bytes;
+    * a multi-byte element type trips the runtime forge bounds check).
+    */
+   PNG_UNSAFE_BEGIN pp = (char * __single * __bidi_indexable)
+       __unsafe_forge_bidi_indexable(void *, info_ptr->pcal_params,
+       ((size_t)nparams + 1) * sizeof (char *)); PNG_UNSAFE_END; /* array of nparams+1 pointers, allocated above */
+#endif
    for (i = 0; i < nparams; i++)
    {
-      length = strlen(params[i]) + 1;
+      length = png_str_len(pv[i]) + 1;
       png_debug2(3, "allocating parameter %d for info (%lu bytes)", i,
           (unsigned long)length);
 
-      info_ptr->pcal_params[i] = (char *)png_malloc_warn(png_ptr, length);
+#ifdef __SAFE_C__
+      pp[i] = png_alloc_chars(png_malloc_warn(png_ptr, length));
+#else
+      info_ptr->pcal_params[i] = png_alloc_chars(png_malloc_warn(png_ptr, length));
+#endif
 
+#ifdef __SAFE_C__
+      if (pp[i] == NULL)
+#else
       if (info_ptr->pcal_params[i] == NULL)
+#endif
       {
          png_warning(png_ptr, "Insufficient memory for pCAL parameter");
          return;
       }
 
-      memcpy(info_ptr->pcal_params[i], params[i], length);
+#ifdef __SAFE_C__
+      PNG_MEMCPY_TO(pp[i], pv[i], length); /* Trusts: pp[i] is the fresh length-byte allocation; length = strlen(pv[i])+1 */
+#else
+      PNG_MEMCPY_TO(info_ptr->pcal_params[i], pv[i], length); /* Trusts: pcal_params[i] is the fresh length-byte allocation; length = strlen(pv[i])+1 */
+#endif
    }
 
    info_ptr->valid |= PNG_INFO_pCAL;
@@ -634,8 +678,7 @@ png_set_sCAL_s(const png_struct *png_ptr, png_info *info_ptr,
 
    png_debug1(3, "allocating unit for info (%u bytes)", (unsigned int)lengthw);
 
-   info_ptr->scal_s_width = png_voidcast(char *,
-       png_malloc_warn(png_ptr, lengthw));
+   info_ptr->scal_s_width = png_alloc_chars(png_malloc_warn(png_ptr, lengthw));
 
    if (info_ptr->scal_s_width == NULL)
    {
@@ -644,14 +687,13 @@ png_set_sCAL_s(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memcpy(info_ptr->scal_s_width, swidth, lengthw);
+   PNG_MEMCPY_TO(info_ptr->scal_s_width, swidth, lengthw); /* Trusts: scal_s_width is the fresh lengthw-byte allocation */
 
    ++lengthh;
 
    png_debug1(3, "allocating unit for info (%u bytes)", (unsigned int)lengthh);
 
-   info_ptr->scal_s_height = png_voidcast(char *,
-       png_malloc_warn(png_ptr, lengthh));
+   info_ptr->scal_s_height = png_alloc_chars(png_malloc_warn(png_ptr, lengthh));
 
    if (info_ptr->scal_s_height == NULL)
    {
@@ -662,7 +704,7 @@ png_set_sCAL_s(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memcpy(info_ptr->scal_s_height, sheight, lengthh);
+   PNG_MEMCPY_TO(info_ptr->scal_s_height, sheight, lengthh); /* Trusts: scal_s_height is the fresh lengthh-byte allocation */
 
    info_ptr->free_me |= PNG_FREE_SCAL;
    info_ptr->valid |= PNG_INFO_sCAL;
@@ -693,7 +735,7 @@ png_set_sCAL(const png_struct *png_ptr, png_info *info_ptr, int unit,
       png_ascii_from_fp(png_ptr, sheight, (sizeof sheight), height,
           PNG_sCAL_PRECISION);
 
-      png_set_sCAL_s(png_ptr, info_ptr, unit, swidth, sheight);
+      PNG_UNSAFE_BEGIN png_set_sCAL_s(png_ptr, info_ptr, unit, swidth, sheight); PNG_UNSAFE_END; /* local NUL-terminated buffers */
    }
 }
 #  endif
@@ -721,7 +763,7 @@ png_set_sCAL_fixed(const png_struct *png_ptr, png_info *info_ptr, int unit,
       png_ascii_from_fixed(png_ptr, swidth, (sizeof swidth), width);
       png_ascii_from_fixed(png_ptr, sheight, (sizeof sheight), height);
 
-      png_set_sCAL_s(png_ptr, info_ptr, unit, swidth, sheight);
+      PNG_UNSAFE_BEGIN png_set_sCAL_s(png_ptr, info_ptr, unit, swidth, sheight); PNG_UNSAFE_END; /* local NUL-terminated buffers */
    }
 }
 #  endif
@@ -786,8 +828,8 @@ png_set_PLTE(png_struct *png_ptr, png_info *info_ptr,
     * info_ptr->palette (getter-to-setter aliasing).
     */
    if (num_palette > 0)
-      memcpy(safe_palette, palette, (unsigned int)num_palette *
-          (sizeof (png_color)));
+      PNG_MEMCPY_TO(safe_palette, palette, (unsigned int)num_palette *
+          (sizeof (png_color))); /* Trusts: safe_palette is a local array of PNG_MAX_PALETTE_LENGTH, num_palette <= that */
 
    palette = safe_palette;
 
@@ -810,18 +852,18 @@ png_set_PLTE(png_struct *png_ptr, png_info *info_ptr,
     */
    png_free(png_ptr, png_ptr->palette);
    png_ptr->palette = NULL;
-   png_ptr->palette = png_voidcast(png_color *, png_calloc(png_ptr,
+   png_ptr->palette = png_alloc_color(png_calloc(png_ptr,
        PNG_MAX_PALETTE_LENGTH * (sizeof (png_color))));
-   info_ptr->palette = png_voidcast(png_colorp, png_calloc(png_ptr,
+   info_ptr->palette = png_alloc_color(png_calloc(png_ptr,
        PNG_MAX_PALETTE_LENGTH * (sizeof (png_color))));
    png_ptr->num_palette = info_ptr->num_palette = (png_uint_16)num_palette;
 
    if (num_palette > 0)
    {
-      memcpy(info_ptr->palette, palette, (unsigned int)num_palette *
-          (sizeof (png_color)));
-      memcpy(png_ptr->palette, palette, (unsigned int)num_palette *
-          (sizeof (png_color)));
+      PNG_MEMCPY_TO(info_ptr->palette, palette, (unsigned int)num_palette * (sizeof (png_color)));
+      /* png_ptr->palette was just allocated with the same num_palette
+       * entries (num_palette > 0 guards this block). */
+      PNG_MEMCPY_TO(png_ptr->palette, palette, (unsigned int)num_palette * (sizeof (png_color)));
    }
 
    info_ptr->free_me |= PNG_FREE_PLTE;
@@ -889,8 +931,8 @@ png_set_iCCP(const png_struct *png_ptr, png_info *info_ptr,
     const char *name, int compression_type,
     const png_byte *profile, png_uint_32 proflen)
 {
-   char *new_iccp_name;
-   png_byte *new_iccp_profile;
+   char * PNG_SINGLE new_iccp_name;
+   png_byte * PNG_SINGLE new_iccp_profile;
    size_t length;
 
    png_debug1(1, "in %s storage function", "iCCP");
@@ -902,7 +944,7 @@ png_set_iCCP(const png_struct *png_ptr, png_info *info_ptr,
       png_app_error(png_ptr, "Invalid iCCP compression method");
 
    length = strlen(name)+1;
-   new_iccp_name = png_voidcast(char *, png_malloc_warn(png_ptr, length));
+   new_iccp_name = png_alloc_chars(png_malloc_warn(png_ptr, length));
 
    if (new_iccp_name == NULL)
    {
@@ -911,9 +953,12 @@ png_set_iCCP(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
+#ifdef __SAFE_C__
+   PNG_MEMCPY_TO(new_iccp_name, name, length); /* Trusts: new_iccp_name is the fresh length-byte allocation; length = strlen(name)+1 */
+#else
    memcpy(new_iccp_name, name, length);
-   new_iccp_profile = png_voidcast(png_byte *,
-       png_malloc_warn(png_ptr, proflen));
+#endif
+   new_iccp_profile = png_alloc_bytes(png_malloc_warn(png_ptr, proflen));
 
    if (new_iccp_profile == NULL)
    {
@@ -924,13 +969,15 @@ png_set_iCCP(const png_struct *png_ptr, png_info *info_ptr,
       return;
    }
 
-   memcpy(new_iccp_profile, profile, proflen);
+   PNG_MEMCPY_TO(new_iccp_profile, profile, proflen); /* Trusts: new_iccp_profile is the fresh proflen-byte allocation, profile holds proflen bytes (caller contract) */
 
    png_free_data(png_ptr, info_ptr, PNG_FREE_ICCP, 0);
 
+   PNG_UNSAFE_BEGIN
+   info_ptr->iccp_profile = forge_bytes(new_iccp_profile, proflen); /* Trusts: new_iccp_profile is the fresh proflen-byte allocation; the (iccp_profile, iccp_proflen) count-group check needs the view */
    info_ptr->iccp_proflen = proflen;
    info_ptr->iccp_name = new_iccp_name;
-   info_ptr->iccp_profile = new_iccp_profile;
+   PNG_UNSAFE_END; /* set pointer+count together */
    info_ptr->free_me |= PNG_FREE_ICCP;
    info_ptr->valid |= PNG_INFO_iCCP;
 }
@@ -942,7 +989,17 @@ png_set_text(const png_struct *png_ptr, png_info *info_ptr,
     const png_text *text_ptr, int num_text)
 {
    int ret;
+#ifdef __SAFE_C__
+   /* png_set_text_2 takes a __counted_by(num_text) parameter: the callee's
+    * text_ptr[i] accesses check the argument's runtime view, so pass a forged
+    * view (a plain pointer with num_text > 1 would trap). */
+   { const png_text * __bidi_indexable tv;
+     __unsafe { tv = (const png_text * __bidi_indexable) __unsafe_forge_bidi_indexable(const void *, text_ptr, (size_t)num_text * sizeof (png_text)); } /* Trusts: text_ptr holds num_text entries (caller contract) */
+     ret = png_set_text_2(png_ptr, info_ptr, tv, num_text);
+   }
+#else
    ret = png_set_text_2(png_ptr, info_ptr, text_ptr, num_text);
+#endif
 
    if (ret != 0)
       png_error(png_ptr, "Insufficient memory to store text");
@@ -950,7 +1007,7 @@ png_set_text(const png_struct *png_ptr, png_info *info_ptr,
 
 int /* PRIVATE */
 png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
-    const png_text *text_ptr, int num_text)
+    const png_text * __counted_by(num_text) text_ptr, int num_text)
 {
    int i;
    png_textp old_text = NULL;
@@ -988,7 +1045,7 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
          /* Now allocate a new array and copy the old members in; this does all
           * the overflow checks.
           */
-         new_text = png_voidcast(png_text *,png_realloc_array(png_ptr,
+         new_text = png_alloc_text(png_realloc_array(png_ptr,
              info_ptr->text, old_num_text, max_text-old_num_text,
              sizeof *new_text));
       }
@@ -1006,9 +1063,23 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
        */
       old_text = info_ptr->text;
 
+      /* The (text, max_text) count-group check needs a view: a plain
+       * png_text* from png_realloc_array is only a single-element view, so a
+       * plain store would not extend the field's count-group extent.  Forge
+       * the fresh allocation (a multi-byte element type forges cleanly only
+       * via void*) and pair it with the count. */
+#ifdef __SAFE_C__
+      __unsafe {
+         info_ptr->text = (png_text * __bidi_indexable)
+             __unsafe_forge_bidi_indexable(void *, new_text,
+             (size_t)max_text * sizeof (png_text));
+         info_ptr->max_text = max_text; /* pointer+count together */
+      }
+#else
       info_ptr->text = new_text;
-      info_ptr->free_me |= PNG_FREE_TEXT;
       info_ptr->max_text = max_text;
+#endif
+      info_ptr->free_me |= PNG_FREE_TEXT;
       /* num_text is adjusted below as the entries are copied in */
 
       png_debug1(3, "allocated %d entries for info_ptr->text", max_text);
@@ -1018,7 +1089,10 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
    {
       size_t text_length, key_len;
       size_t lang_len, lang_key_len;
-      png_text *textp = &(info_ptr->text[info_ptr->num_text]);
+      png_text *textp;
+      /* info_ptr->text was just (re)allocated with max_text >= num_text+1
+       * entries above, so it is nonnull here. */
+      PNG_UNSAFE_BEGIN textp = &(info_ptr->text[info_ptr->num_text]); PNG_UNSAFE_END;
 
       if (text_ptr[i].key == NULL)
           continue;
@@ -1031,7 +1105,7 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
          continue;
       }
 
-      key_len = strlen(text_ptr[i].key);
+      key_len = png_str_len_c(text_ptr[i].key);
 
       if (text_ptr[i].compression <= 0)
       {
@@ -1045,13 +1119,13 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
          /* Set iTXt data */
 
          if (text_ptr[i].lang != NULL)
-            lang_len = strlen(text_ptr[i].lang);
+            lang_len = png_str_len_c(text_ptr[i].lang);
 
          else
             lang_len = 0;
 
          if (text_ptr[i].lang_key != NULL)
-            lang_key_len = strlen(text_ptr[i].lang_key);
+            lang_key_len = png_str_len_c(text_ptr[i].lang_key);
 
          else
             lang_key_len = 0;
@@ -1078,18 +1152,18 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
 
       else
       {
-         text_length = strlen(text_ptr[i].text);
+         text_length = png_str_len_c(text_ptr[i].text);
          textp->compression = text_ptr[i].compression;
       }
 
-      textp->key = png_voidcast(char *,png_malloc_base(png_ptr,
+      textp->key = png_alloc_chars(png_malloc_base(png_ptr,
           key_len + text_length + lang_len + lang_key_len + 4));
 
       if (textp->key == NULL)
       {
          png_chunk_report(png_ptr, "text chunk: out of memory",
              PNG_CHUNK_WRITE_ERROR);
-         png_free(png_ptr, old_text);
+         PNG_UNSAFE_BEGIN png_free(png_ptr, old_text); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
 
          return 1;
       }
@@ -1099,6 +1173,42 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
           (key_len + lang_len + lang_key_len + text_length + 4),
           textp->key);
 
+#ifdef __SAFE_C__
+      {
+         size_t off = 0;
+         char * __bidi_indexable buf = (char *)png_row_view((png_byte *)textp->key,
+             key_len + lang_len + lang_key_len + text_length + 4);
+         /* text_ptr[i].key is nonnull: the loop skipped NULL keys above. */
+          PNG_MEMCPY_TO(buf, text_ptr[i].key, key_len); /* Trusts: buf is the key+lang+lang_key+text+4-byte allocation; text_ptr[i].key is nonnull (loop skipped NULL keys above) */
+         buf[key_len] = '\0';
+         off = key_len + 1;
+         if (text_ptr[i].compression > 0)
+         {
+            PNG_UNSAFE_BEGIN textp->lang = buf + off; PNG_UNSAFE_END;
+            /* iTXt (compression > 0) always carries a non-NULL lang. */
+            PNG_MEMCPY_TO(buf + off, text_ptr[i].lang, lang_len); /* Trusts: iTXt (compression > 0) always carries a non-NULL lang; buf has room (allocation above) */
+            buf[off + lang_len] = '\0';
+            off += lang_len + 1;
+            PNG_UNSAFE_BEGIN textp->lang_key = buf + off; PNG_UNSAFE_END;
+            /* iTXt (compression > 0) always carries a non-NULL lang_key. */
+            PNG_MEMCPY_TO(buf + off, text_ptr[i].lang_key, lang_key_len); /* Trusts: iTXt (compression > 0) always carries a non-NULL lang_key; buf has room */
+            buf[off + lang_key_len] = '\0';
+            off += lang_key_len + 1;
+         }
+         else
+         {
+            textp->lang = NULL;
+            textp->lang_key = NULL;
+         }
+         PNG_UNSAFE_BEGIN textp->text = buf + off; PNG_UNSAFE_END;
+         if (text_length != 0)
+         {
+            /* text is nonnull while text_length != 0. */
+            PNG_MEMCPY_TO(buf + off, text_ptr[i].text, text_length); /* Trusts: text is nonnull while text_length != 0; buf has room */
+         }
+         buf[off + text_length] = '\0';
+      }
+#else
       memcpy(textp->key, text_ptr[i].key, key_len);
       *(textp->key + key_len) = '\0';
 
@@ -1124,6 +1234,7 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
          memcpy(textp->text, text_ptr[i].text, text_length);
 
       *(textp->text + text_length) = '\0';
+#endif
 
 #  ifdef PNG_iTXt_SUPPORTED
       if (textp->compression > 0)
@@ -1143,7 +1254,7 @@ png_set_text_2(const png_struct *png_ptr, png_info *info_ptr,
       png_debug1(3, "transferred text chunk %d", info_ptr->num_text);
    }
 
-   png_free(png_ptr, old_text);
+   PNG_UNSAFE_BEGIN png_free(png_ptr, old_text); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
 
    return 0;
 }
@@ -1194,7 +1305,7 @@ png_set_tRNS(png_struct *png_ptr, png_info *info_ptr,
        png_byte safe_trans[PNG_MAX_PALETTE_LENGTH];
 
        if (num_trans > 0 && num_trans <= PNG_MAX_PALETTE_LENGTH)
-          memcpy(safe_trans, trans_alpha, (size_t)num_trans);
+         PNG_MEMCPY_TO(safe_trans, trans_alpha, (size_t)num_trans); /* Trusts: safe_trans is a local array of PNG_MAX_PALETTE_LENGTH, num_trans <= that */
 
        trans_alpha = safe_trans;
 
@@ -1206,10 +1317,15 @@ png_set_tRNS(png_struct *png_ptr, png_info *info_ptr,
            * Initialize all entries to fully opaque (0xff), then overwrite
            * the first num_trans entries with the actual values.
            */
-          info_ptr->trans_alpha = png_voidcast(png_byte *,
-              png_malloc(png_ptr, PNG_MAX_PALETTE_LENGTH));
+          info_ptr->trans_alpha = png_alloc_bytes(png_malloc(png_ptr, PNG_MAX_PALETTE_LENGTH));
+#ifdef __SAFE_C__
+          { png_byte * __bidi_indexable _v; PNG_UNSAFE_BEGIN _v = __unsafe_forge_bidi_indexable(png_byte *, info_ptr->trans_alpha, PNG_MAX_PALETTE_LENGTH); PNG_UNSAFE_END; memset(_v, 0xff, PNG_MAX_PALETTE_LENGTH); }
+#else
           memset(info_ptr->trans_alpha, 0xff, PNG_MAX_PALETTE_LENGTH);
-          memcpy(info_ptr->trans_alpha, trans_alpha, (size_t)num_trans);
+#endif
+          /* info_ptr->trans_alpha was just allocated (PNG_MAX_PALETTE_LENGTH)
+           * and memset above; num_trans <= PNG_MAX_PALETTE_LENGTH. */
+          PNG_MEMCPY_TO(info_ptr->trans_alpha, trans_alpha, (size_t)num_trans);
           info_ptr->free_me |= PNG_FREE_TRNS;
           info_ptr->valid |= PNG_INFO_tRNS;
 
@@ -1223,10 +1339,15 @@ png_set_tRNS(png_struct *png_ptr, png_info *info_ptr,
            */
           png_free(png_ptr, png_ptr->trans_alpha);
           png_ptr->trans_alpha = NULL;
-          png_ptr->trans_alpha = png_voidcast(png_bytep,
-              png_malloc(png_ptr, PNG_MAX_PALETTE_LENGTH));
+          png_ptr->trans_alpha = png_alloc_bytes(png_malloc(png_ptr, PNG_MAX_PALETTE_LENGTH));
+#ifdef __SAFE_C__
+          { png_byte * __bidi_indexable _v; PNG_UNSAFE_BEGIN _v = __unsafe_forge_bidi_indexable(png_byte *, png_ptr->trans_alpha, PNG_MAX_PALETTE_LENGTH); PNG_UNSAFE_END; memset(_v, 0xff, PNG_MAX_PALETTE_LENGTH); }
+#else
           memset(png_ptr->trans_alpha, 0xff, PNG_MAX_PALETTE_LENGTH);
-          memcpy(png_ptr->trans_alpha, trans_alpha, (size_t)num_trans);
+#endif
+          /* png_ptr->trans_alpha was just allocated (PNG_MAX_PALETTE_LENGTH)
+           * and memset above; num_trans <= PNG_MAX_PALETTE_LENGTH. */
+          PNG_MEMCPY_TO(png_ptr->trans_alpha, trans_alpha, (size_t)num_trans); /* Trusts: trans_alpha was just allocated (PNG_MAX_PALETTE_LENGTH) and memset above; num_trans <= that */
        }
        else
        {
@@ -1293,7 +1414,7 @@ png_set_sPLT(const png_struct *png_ptr,
    /* Use the internal realloc function, which checks for all the possible
     * overflows.  Notice that the parameters are (int) and (size_t)
     */
-   np = png_voidcast(png_sPLT_t *,png_realloc_array(png_ptr,
+   np = png_alloc_splt(png_realloc_array(png_ptr,
        info_ptr->splt_palettes, info_ptr->splt_palettes_num, nentries,
        sizeof *np));
 
@@ -1312,14 +1433,34 @@ png_set_sPLT(const png_struct *png_ptr,
    info_ptr->splt_palettes = np;
    info_ptr->free_me |= PNG_FREE_SPLT;
 
+#ifdef __SAFE_C__
+   png_sPLT_t * __bidi_indexable npv;
+   /* Forge the fresh allocation as bytes, then cast to the element type
+    * (the skill's rule: a fresh allocation forges cleanly only as bytes;
+    * a multi-byte element type trips the runtime forge bounds check).
+    */
+   PNG_UNSAFE_BEGIN npv = (png_sPLT_t * __bidi_indexable)
+       __unsafe_forge_bidi_indexable(void *, np,
+       ((size_t)info_ptr->splt_palettes_num + (size_t)nentries) * sizeof (png_sPLT_t)); PNG_UNSAFE_END;
+   PNG_UNSAFE_BEGIN npv += info_ptr->splt_palettes_num; PNG_UNSAFE_END;
+   png_sPLT_t * __bidi_indexable epv;
+   PNG_UNSAFE_BEGIN epv = __unsafe_forge_bidi_indexable(png_sPLT_t *,  entries, ((size_t)(((size_t)((size_t)nentries))) * sizeof(*((png_sPLT_t *)0)))); PNG_UNSAFE_END;
+#else
    np += info_ptr->splt_palettes_num;
+   png_sPLT_t *npv = np;
+   png_sPLT_t *epv = entries;
+#endif
 
    do
    {
       size_t length;
 
       /* Skip invalid input entries */
-      if (entries->name == NULL || entries->entries == NULL)
+#ifdef __SAFE_C__
+      if (epv->name == NULL || epv->entries == NULL)
+#else
+      if (epv->name == NULL || epv->entries == NULL)
+#endif
       {
          /* png_handle_sPLT doesn't do this, so this is an app error */
          png_app_error(png_ptr, "png_set_sPLT: invalid sPLT");
@@ -1327,51 +1468,61 @@ png_set_sPLT(const png_struct *png_ptr,
          continue;
       }
 
-      np->depth = entries->depth;
+      npv->depth = epv->depth;
 
       /* In the event of out-of-memory just return - there's no point keeping
        * on trying to add sPLT chunks.
        */
-      length = strlen(entries->name) + 1;
-      np->name = png_voidcast(char *, png_malloc_base(png_ptr, length));
+      length = png_str_len_c(epv->name) + 1;
+      npv->name = png_alloc_chars(png_malloc_base(png_ptr, length));
 
-      if (np->name == NULL)
+      if (npv->name == NULL)
          break;
 
-      memcpy(np->name, entries->name, length);
+      PNG_MEMCPY_TO(npv->name, epv->name, length); /* Trusts: npv->name is the fresh length-byte allocation; length = strlen(epv->name)+1 */
 
       /* IMPORTANT: we have memory now that won't get freed if something else
        * goes wrong; this code must free it.  png_malloc_array produces no
        * warnings; use a png_chunk_report (below) if there is an error.
        */
-      np->entries = png_voidcast(png_sPLT_entry *, png_malloc_array(png_ptr,
-          entries->nentries, sizeof (png_sPLT_entry)));
+#ifdef __SAFE_C__
+      { png_sPLT_entry * __bidi_indexable ev;
+        __unsafe { ev = (png_sPLT_entry * __bidi_indexable) __unsafe_forge_bidi_indexable(void *,
+            png_malloc_array(png_ptr,
+                epv->nentries, sizeof (png_sPLT_entry)),
+            (size_t)epv->nentries * sizeof (png_sPLT_entry)); } /* Trusts: fresh allocation of nentries entries; the (entries, nentries) count-group check needs the view */
+        _Set(npv->entries, npv->nentries, ev, epv->nentries);
+      }
+#else
+      npv->entries = png_alloc_splt_entry(png_malloc_array(png_ptr,
+          epv->nentries, sizeof (png_sPLT_entry)));
+      npv->nentries = epv->nentries;
+#endif
 
-      if (np->entries == NULL)
+      if (npv->entries == NULL)
       {
-         png_free(png_ptr, np->name);
-         np->name = NULL;
+         png_free(png_ptr, npv->name);
+         npv->name = NULL;
          break;
       }
 
-      np->nentries = entries->nentries;
       /* This multiply can't overflow because png_malloc_array has already
        * checked it when doing the allocation.
        */
-      memcpy(np->entries, entries->entries,
-          (unsigned int)entries->nentries * sizeof (png_sPLT_entry));
+      PNG_MEMCPY_TO(npv->entries, epv->entries,
+          (unsigned int)epv->nentries * sizeof (png_sPLT_entry)); /* Trusts: npv->entries is the fresh nentries*sizeof(png_sPLT_entry)-byte allocation; epv->entries holds nentries entries */
 
       /* Note that 'continue' skips the advance of the out pointer and out
        * count, so an invalid entry is not added.
        */
       info_ptr->valid |= PNG_INFO_sPLT;
       ++(info_ptr->splt_palettes_num);
-      ++np;
-      ++entries;
+      ++npv;
+      ++epv;
    }
    while (--nentries);
 
-   png_free(png_ptr, old_spalettes);
+   PNG_UNSAFE_BEGIN png_free(png_ptr, old_spalettes); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
 
    if (nentries > 0)
       png_chunk_report(png_ptr, "sPLT out of memory", PNG_CHUNK_WRITE_ERROR);
@@ -1595,7 +1746,7 @@ png_set_unknown_chunks(const png_struct *png_ptr,
     * undefined behavior.  Now png_chunk_report is used to provide behavior
     * appropriate to read or write.
     */
-   np = png_voidcast(png_unknown_chunk *, png_realloc_array(png_ptr,
+   np = png_alloc_unknown(png_realloc_array(png_ptr,
        info_ptr->unknown_chunks, info_ptr->unknown_chunks_num, num_unknowns,
        sizeof *np));
 
@@ -1614,29 +1765,44 @@ png_set_unknown_chunks(const png_struct *png_ptr,
    info_ptr->unknown_chunks = np; /* safe because it is initialized */
    info_ptr->free_me |= PNG_FREE_UNKN;
 
+#ifdef __SAFE_C__
+   png_unknown_chunk * __bidi_indexable npv;
+   /* Forge the fresh allocation as bytes, then cast to the element type
+    * (the skill's rule: a fresh allocation forges cleanly only as bytes;
+    * a multi-byte element type trips the runtime forge bounds check).
+    */
+   PNG_UNSAFE_BEGIN npv = (png_unknown_chunk * __bidi_indexable)
+       __unsafe_forge_bidi_indexable(void *, np,
+       ((size_t)info_ptr->unknown_chunks_num + (size_t)num_unknowns) * sizeof (png_unknown_chunk)); PNG_UNSAFE_END;
+   PNG_UNSAFE_BEGIN npv += info_ptr->unknown_chunks_num; PNG_UNSAFE_END;
+   const png_unknown_chunk * __bidi_indexable ucv;
+   PNG_UNSAFE_BEGIN ucv = __unsafe_forge_bidi_indexable(const png_unknown_chunk *,  unknowns, ((size_t)(((size_t)((size_t)num_unknowns))) * sizeof(*((const png_unknown_chunk *)0)))); PNG_UNSAFE_END;
+#else
    np += info_ptr->unknown_chunks_num;
+   png_unknown_chunk *npv = np;
+   const png_unknown_chunk *ucv = unknowns;
+#endif
 
    /* Increment unknown_chunks_num each time round the loop to protect the
     * just-allocated chunk data.
     */
-   for (; num_unknowns > 0; --num_unknowns, ++unknowns)
+   for (; num_unknowns > 0; --num_unknowns, ++ucv)
    {
-      memcpy(np->name, unknowns->name, (sizeof np->name));
-      np->name[(sizeof np->name)-1] = '\0';
-      np->location = check_location(png_ptr, unknowns->location);
+      memcpy(npv->name, ucv->name, (sizeof npv->name));
+      npv->name[(sizeof npv->name)-1] = '\0';
+      npv->location = check_location(png_ptr, ucv->location);
 
-      if (unknowns->size == 0)
+      if (ucv->size == 0)
       {
-         np->data = NULL;
-         np->size = 0;
+         npv->data = NULL;
+         npv->size = 0;
       }
 
       else
       {
-         np->data = png_voidcast(png_byte *,
-             png_malloc_base(png_ptr, unknowns->size));
+         npv->data = png_alloc_bytes(png_malloc_base(png_ptr, ucv->size));
 
-         if (np->data == NULL)
+         if (npv->data == NULL)
          {
             png_chunk_report(png_ptr, "unknown chunk: out of memory",
                 PNG_CHUNK_WRITE_ERROR);
@@ -1644,19 +1810,20 @@ png_set_unknown_chunks(const png_struct *png_ptr,
             continue;
          }
 
-         memcpy(np->data, unknowns->data, unknowns->size);
-         np->size = unknowns->size;
+         /* ucv->data is nonnull while ucv->size > 0 (unknown chunk data). */
+         PNG_MEMCPY_TO(npv->data, ucv->data, ucv->size); /* Trusts: npv->data is the fresh ucv->size-byte allocation; ucv->data is nonnull while ucv->size > 0 */
+         npv->size = ucv->size;
       }
 
       /* These increments are skipped on out-of-memory for the data - the
        * unknown chunk entry gets overwritten if the png_chunk_report returns.
        * This is correct in the read case (the chunk is just dropped.)
        */
-      ++np;
+      ++npv;
       ++(info_ptr->unknown_chunks_num);
    }
 
-   png_free(png_ptr, old_unknowns);
+   PNG_UNSAFE_BEGIN png_free(png_ptr, old_unknowns); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
 }
 
 void
@@ -1682,8 +1849,14 @@ png_set_unknown_chunk_location(const png_struct *png_ptr, png_info *info_ptr,
             location = PNG_HAVE_IHDR; /* also undocumented */
       }
 
+#ifdef __SAFE_C__
+      { png_unknown_chunk * __bidi_indexable uc;
+        PNG_UNSAFE_BEGIN uc = __unsafe_forge_bidi_indexable(png_unknown_chunk *,  info_ptr->unknown_chunks, ((size_t)(((size_t)(info_ptr->unknown_chunks_num))) * sizeof(*((png_unknown_chunk *)0)))); PNG_UNSAFE_END;
+        uc[chunk].location = check_location(png_ptr, location); }
+#else
       info_ptr->unknown_chunks[chunk].location =
          check_location(png_ptr, location);
+#endif
    }
 }
 #endif /* STORE_UNKNOWN_CHUNKS */
@@ -1705,18 +1878,24 @@ png_permit_mng_features(png_struct *png_ptr, png_uint_32 mng_features)
 
 #ifdef PNG_HANDLE_AS_UNKNOWN_SUPPORTED
 static unsigned int
-add_one_chunk(png_byte *list, unsigned int count, const png_byte *add, int keep)
+add_one_chunk(png_byte *list, unsigned int count, const png_byte * __counted_by(4) add, int keep)
 {
    unsigned int i;
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable lv;
+   PNG_UNSAFE_BEGIN lv = __unsafe_forge_bidi_indexable(png_byte *, list, (size_t)count * 5 + 5); PNG_UNSAFE_END; /* count entries plus one spare slot */
+#else
+   png_byte *lv = list;
+#endif
 
    /* Utility function: update the 'keep' state of a chunk if it is already in
     * the list, otherwise add it to the list.
     */
-   for (i=0; i<count; ++i, list += 5)
+   for (i=0; i<count; ++i, lv += 5)
    {
-      if (memcmp(list, add, 4) == 0)
+      if (memcmp(lv, add, 4) == 0)
       {
-         list[4] = (png_byte)keep;
+         lv[4] = (png_byte)keep;
 
          return count;
       }
@@ -1725,8 +1904,8 @@ add_one_chunk(png_byte *list, unsigned int count, const png_byte *add, int keep)
    if (keep != PNG_HANDLE_CHUNK_AS_DEFAULT)
    {
       ++count;
-      memcpy(list, add, 4);
-      list[4] = (png_byte)keep;
+      memcpy(lv, add, 4);
+      lv[4] = (png_byte)keep;
    }
 
    return count;
@@ -1828,11 +2007,14 @@ png_set_keep_unknown_chunks(png_struct *png_ptr, int keep,
     */
    if (keep != 0)
    {
-      new_list = png_voidcast(png_byte *, png_malloc(png_ptr,
+      new_list = png_alloc_bytes(png_malloc(png_ptr,
           5 * (num_chunks + old_num_chunks)));
 
       if (old_num_chunks > 0)
-         memcpy(new_list, png_ptr->chunk_list, 5*old_num_chunks);
+      {
+         /* png_ptr->chunk_list is nonnull while old_num_chunks > 0. */
+         PNG_MEMCPY_TO(new_list, png_ptr->chunk_list, 5*old_num_chunks); /* Trusts: new_list is the fresh 5*(num_chunks+old_num_chunks)-byte allocation; chunk_list holds old_num_chunks 5-byte entries */
+      }
    }
 
    else if (old_num_chunks > 0)
@@ -1852,6 +2034,30 @@ png_set_keep_unknown_chunks(png_struct *png_ptr, int keep,
       png_byte *outlist;
       unsigned int i;
 
+#ifdef __SAFE_C__
+      { png_byte * __bidi_indexable nlv;
+        const png_byte * __bidi_indexable clv;
+        PNG_UNSAFE_BEGIN nlv = __unsafe_forge_bidi_indexable(png_byte *, new_list, (size_t)old_num_chunks * 5); PNG_UNSAFE_END; /* Trusts: new_list holds old_num_chunks 5-byte entries (fresh allocation above, or the existing chunk_list) */
+        PNG_UNSAFE_BEGIN clv = __unsafe_forge_bidi_indexable(const png_byte *, chunk_list, (size_t)num_chunks * 5); PNG_UNSAFE_END;
+        for (i=0; i<num_chunks; ++i)
+        {
+           old_num_chunks = add_one_chunk(nlv, old_num_chunks,
+               clv + 5*i, keep);
+        }
+
+        /* Now remove any spurious 'default' entries. */
+        num_chunks = 0;
+        for (i=0, inlist=outlist=nlv; i<old_num_chunks; ++i, inlist += 5)
+        {
+           if (inlist[4])
+           {
+              if (outlist != inlist)
+                 memcpy(outlist, inlist, 5);
+              outlist += 5;
+              ++num_chunks;
+           }
+        } }
+#else
       for (i=0; i<num_chunks; ++i)
       {
          old_num_chunks = add_one_chunk(new_list, old_num_chunks,
@@ -1870,6 +2076,7 @@ png_set_keep_unknown_chunks(png_struct *png_ptr, int keep,
             ++num_chunks;
          }
       }
+#endif
 
       /* This means the application has removed all the specialized handling. */
       if (num_chunks == 0)
@@ -1891,7 +2098,7 @@ png_set_keep_unknown_chunks(png_struct *png_ptr, int keep,
       if (png_ptr->chunk_list != NULL)
          png_free(png_ptr, png_ptr->chunk_list);
 
-      png_ptr->chunk_list = new_list;
+      PNG_UNSAFE_BEGIN png_ptr->chunk_list = new_list; PNG_UNSAFE_END; /* may be NULL */
    }
 }
 #endif
@@ -2120,10 +2327,16 @@ png_check_keyword(png_struct *png_ptr, const char *key, png_byte *new_key)
    int space = 1;
 
    png_debug(1, "in png_check_keyword");
+#ifdef __SAFE_C__
+   char * __bidi_indexable nk;
+   PNG_UNSAFE_BEGIN nk = __unsafe_forge_bidi_indexable(char *, new_key, 80); PNG_UNSAFE_END; /* keyword buffer: 79 chars + NUL */
+#else
+   char *nk = new_key;
+#endif
 
    if (key == NULL)
    {
-      *new_key = 0;
+      *nk = 0;
       return 0;
    }
 
@@ -2133,7 +2346,7 @@ png_check_keyword(png_struct *png_ptr, const char *key, png_byte *new_key)
 
       if ((ch > 32 && ch <= 126) || (ch >= 161 /*&& ch <= 255*/))
       {
-         *new_key++ = ch; ++key_len; space = 0;
+         *nk++ = ch; ++key_len; space = 0;
       }
 
       else if (space == 0)
@@ -2141,7 +2354,7 @@ png_check_keyword(png_struct *png_ptr, const char *key, png_byte *new_key)
          /* A space or an invalid character when one wasn't seen immediately
           * before; output just a space.
           */
-         *new_key++ = 32; ++key_len; space = 1;
+         *nk++ = 32; ++key_len; space = 1;
 
          /* If the character was not a space then it is invalid. */
          if (ch != 32)
@@ -2154,13 +2367,13 @@ png_check_keyword(png_struct *png_ptr, const char *key, png_byte *new_key)
 
    if (key_len > 0 && space != 0) /* trailing space */
    {
-      --key_len; --new_key;
+      --key_len; --nk;
       if (bad_character == 0)
          bad_character = 32;
    }
 
    /* Terminate the keyword */
-   *new_key = 0;
+   *nk = 0;
 
    if (key_len == 0)
       return 0;

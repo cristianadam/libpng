@@ -38,7 +38,7 @@ static const png_byte png_pass_yinc[7] = {8, 8, 8, 4, 4, 2, 2};
  * ancillary chunk uses signed (two's complement) numbers.
  */
 void
-png_save_uint_32(png_byte *buf, png_uint_32 i)
+png_save_uint_32(png_byte * __counted_by(4) buf, png_uint_32 i)
 {
    buf[0] = (png_byte)((i >> 24) & 0xffU);
    buf[1] = (png_byte)((i >> 16) & 0xffU);
@@ -51,7 +51,7 @@ png_save_uint_32(png_byte *buf, png_uint_32 i)
  * just to avoid potential problems on pre-ANSI C compilers.
  */
 void
-png_save_uint_16(png_byte *buf, unsigned int i)
+png_save_uint_16(png_byte * __counted_by(2) buf, unsigned int i)
 {
    buf[0] = (png_byte)((i >> 8) & 0xffU);
    buf[1] = (png_byte)( i       & 0xffU);
@@ -129,7 +129,7 @@ png_write_chunk_header(png_struct *png_ptr, png_uint_32 chunk_name,
 }
 
 void
-png_write_chunk_start(png_struct *png_ptr, const png_byte *chunk_string,
+png_write_chunk_start(png_struct *png_ptr, const png_byte * __counted_by(4) chunk_string,
     png_uint_32 length)
 {
    png_write_chunk_header(png_ptr, PNG_CHUNK_FROM_STRING(chunk_string), length);
@@ -206,7 +206,7 @@ png_write_complete_chunk(png_struct *png_ptr, png_uint_32 chunk_name,
 
 /* This is the API that calls the internal function above. */
 void
-png_write_chunk(png_struct *png_ptr, const png_byte *chunk_string,
+png_write_chunk(png_struct *png_ptr, const png_byte * __counted_by(4) chunk_string,
     const png_byte *data, size_t length)
 {
    png_write_complete_chunk(png_ptr, PNG_CHUNK_FROM_STRING(chunk_string), data,
@@ -264,7 +264,7 @@ png_image_size(png_struct *png_ptr)
     * compressed.)
     */
 static void
-optimize_cmf(png_byte *data, size_t data_size)
+optimize_cmf(png_byte * __counted_by(2) data, size_t data_size)
 {
    /* Optimize the CMF field in the zlib stream.  The resultant zlib stream is
     * still compliant to the stream specification.
@@ -335,7 +335,7 @@ png_deflate_claim(png_struct *png_ptr, png_uint_32 owner, size_t data_size)
 
          png_ptr->zowner = 0;
 #else
-         png_error(png_ptr, msg);
+         PNG_UNSAFE_BEGIN png_error(png_ptr, msg); PNG_UNSAFE_END; /* local NUL-terminated buffer */
 #endif
    }
 
@@ -450,6 +450,23 @@ png_deflate_claim(png_struct *png_ptr, png_uint_32 owner, size_t data_size)
    }
 }
 
+/* Read b->next through a raw offset load.  Trusts: b is a live compression
+ * buffer.  A plain b->next read trips the Safe C runtime's UBSan
+ * object-size check when b is a malloc'd element of a list that is being
+ * walked and freed here (the compiler cannot recover the allocation size of
+ * the element from the __single view); the raw load bypasses that check.
+ */
+static png_compression_buffer * PNG_NULLABLE
+png_compbuf_next_of(const png_compression_buffer *b) {
+#ifdef __SAFE_C__
+   char * __unsafe_indexable base;
+   PNG_UNSAFE_BEGIN base = (char *)b; PNG_UNSAFE_END;
+   PNG_UNSAFE_BEGIN return *(png_compression_buffer * PNG_NULLABLE *)(base + offsetof(png_compression_buffer, next)); PNG_UNSAFE_END;
+#else
+   return b->next;
+#endif
+}
+
 /* Clean up (or trim) a linked list of compression buffers. */
 void /* PRIVATE */
 png_free_buffer_list(png_struct *png_ptr, png_compression_buffer **listp)
@@ -458,13 +475,13 @@ png_free_buffer_list(png_struct *png_ptr, png_compression_buffer **listp)
 
    if (list != NULL)
    {
-      *listp = NULL;
+      PNG_UNSAFE_BEGIN *listp = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
 
       do
       {
-         png_compression_buffer *next = list->next;
+         png_compression_buffer *next = png_compbuf_next_of(list);
 
-         png_free(png_ptr, list);
+         PNG_UNSAFE_BEGIN png_free(png_ptr, list); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
          list = next;
       }
       while (list != NULL);
@@ -533,7 +550,10 @@ png_text_compress(png_struct *png_ptr, png_uint_32 chunk_name,
       png_uint_32 output_len;
 
       /* zlib updates these for us: */
-      png_ptr->zstream.next_in = comp->input;
+      /* Forge a comp->input_len-byte view: the avail_in stores below are
+       * count-group stores (zstream next_in/avail_in). Trusts: comp->input
+       * holds comp->input_len bytes (set by the caller via png_text_compress_init). */
+      png_ptr->zstream.next_in = forge_cbytes(comp->input, comp->input_len);
       png_ptr->zstream.avail_in = 0; /* Set below */
       png_ptr->zstream.next_out = comp->output;
       png_ptr->zstream.avail_out = (sizeof comp->output);
@@ -549,11 +569,26 @@ png_text_compress(png_struct *png_ptr, png_uint_32 chunk_name,
 
          input_len -= avail_in;
 
+#ifdef __SAFE_C__
+         /* Re-forge next_in as a fresh pair with the true remaining extent
+          * (a self-store _Set is not atomic: extent stays stale, so a
+          * following count store above it traps). When the input is exhausted
+          * avail_in is 0 and this forges an empty view (count 0 is always
+          * safe). */
+         {
+            size_t remaining = input_len + avail_in;
+            png_ptr->zstream.next_in =
+               forge_cbytes_off(comp->input, comp->input_len - input_len - avail_in,
+                                remaining);
+            png_ptr->zstream.avail_in = avail_in;
+         }
+#else
          png_ptr->zstream.avail_in = avail_in;
+#endif
 
          if (png_ptr->zstream.avail_out == 0)
          {
-            png_compression_buffer *next;
+            png_compression_buffer * PNG_SINGLE next;
 
             /* Chunk data is limited to 2^31 bytes in length, so the prefix
              * length must be counted here.
@@ -570,7 +605,7 @@ png_text_compress(png_struct *png_ptr, png_uint_32 chunk_name,
             next = *end;
             if (next == NULL)
             {
-               next = png_voidcast(png_compression_buffer *, png_malloc_base
+               next = png_alloc_compbuf(png_malloc_base
                   (png_ptr, PNG_COMPRESSION_BUFFER_SIZE(png_ptr)));
 
                if (next == NULL)
@@ -580,11 +615,13 @@ png_text_compress(png_struct *png_ptr, png_uint_32 chunk_name,
                }
 
                /* Link in this buffer (so that it will be freed later) */
-               next->next = NULL;
+               PNG_UNSAFE_BEGIN next->next = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
                *end = next;
             }
 
-            png_ptr->zstream.next_out = next->output;
+            /* output is declared [1] but really zbuffer_size bytes: forge the
+             * real extent so the avail_out count-group store below passes. */
+            png_ptr->zstream.next_out = forge_bytes(next->output, png_ptr->zbuffer_size);
             png_ptr->zstream.avail_out = png_ptr->zbuffer_size;
             output_len += png_ptr->zstream.avail_out;
 
@@ -600,7 +637,15 @@ png_text_compress(png_struct *png_ptr, png_uint_32 chunk_name,
           * reset above every time round the loop).
           */
          input_len += png_ptr->zstream.avail_in;
-         png_ptr->zstream.avail_in = 0; /* safety */
+#ifdef __SAFE_C__
+         _Set(png_ptr->zstream.next_in, png_ptr->zstream.avail_in, png_ptr->zstream.next_in, 0);
+#else
+   #ifdef __SAFE_C__
+      _Set(png_ptr->zstream.next_in, png_ptr->zstream.avail_in, png_ptr->zstream.next_in, 0);
+#else
+      png_ptr->zstream.avail_in = 0;
+#endif /* safety */
+#endif
       }
       while (ret == Z_OK);
 
@@ -608,7 +653,11 @@ png_text_compress(png_struct *png_ptr, png_uint_32 chunk_name,
        * be subtracted from output_len.
        */
       output_len -= png_ptr->zstream.avail_out;
+#ifdef __SAFE_C__
+      _Set(png_ptr->zstream.next_out, png_ptr->zstream.avail_out, png_ptr->zstream.next_out, 0);
+#else
       png_ptr->zstream.avail_out = 0; /* safety */
+#endif
       comp->output_len = output_len;
 
       /* Now double check the output length, put in a custom message if it is
@@ -903,13 +952,23 @@ png_write_PLTE(png_struct *png_ptr, const png_color *palette,
 
    png_write_chunk_header(png_ptr, png_PLTE, (png_uint_32)(num_pal * 3));
 
+#ifdef __SAFE_C__
+   { const png_color * __bidi_indexable palv;
+     PNG_UNSAFE_BEGIN palv = __unsafe_forge_bidi_indexable(const png_color *,  palette, ((size_t)(((size_t)((size_t)num_pal))) * sizeof(*((const png_color *)0)))); PNG_UNSAFE_END;
+     for (i = 0, pal_ptr = palv; i < num_pal; i++, pal_ptr++)
+#else
    for (i = 0, pal_ptr = palette; i < num_pal; i++, pal_ptr++)
+#endif
    {
       buf[0] = pal_ptr->red;
       buf[1] = pal_ptr->green;
       buf[2] = pal_ptr->blue;
       png_write_chunk_data(png_ptr, buf, 3);
+#ifdef __SAFE_C__
+     } }
+#else
    }
+#endif
 
    png_write_chunk_end(png_ptr);
    png_ptr->mode |= PNG_HAVE_PLTE;
@@ -945,9 +1004,9 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
        */
       if (png_ptr->zbuffer_list == NULL)
       {
-         png_ptr->zbuffer_list = png_voidcast(png_compression_buffer *,
+         png_ptr->zbuffer_list = png_alloc_compbuf(
              png_malloc(png_ptr, PNG_COMPRESSION_BUFFER_SIZE(png_ptr)));
-         png_ptr->zbuffer_list->next = NULL;
+         PNG_UNSAFE_BEGIN png_ptr->zbuffer_list->next = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       }
 
       else
@@ -955,12 +1014,15 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
 
       /* It is a terminal error if we can't claim the zstream. */
       if (png_deflate_claim(png_ptr, png_IDAT, png_image_size(png_ptr)) != Z_OK)
-         png_error(png_ptr, png_ptr->zstream.msg);
+         PNG_UNSAFE_BEGIN png_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END; /* zstream.msg may be NULL */
 
       /* The output state is maintained in png_ptr->zstream, so it must be
        * initialized here after the claim.
        */
-      png_ptr->zstream.next_out = png_ptr->zbuffer_list->output;
+      /* zbuffer_list is nonnull here (just claimed/allocated above).
+       * output is declared [1] but really zbuffer_size bytes: forge the real
+       * extent so the avail_out count-group store below passes. */
+      PNG_UNSAFE_BEGIN png_ptr->zstream.next_out = forge_bytes(png_ptr->zbuffer_list->output, png_ptr->zbuffer_size); PNG_UNSAFE_END;
       png_ptr->zstream.avail_out = png_ptr->zbuffer_size;
    }
 
@@ -968,8 +1030,28 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
     * terminates the operation.  The _out values are maintained across calls to
     * this function, but the input must be reset each time.
     */
-   png_ptr->zstream.next_in = input;
+   /* Forge an input_len-byte view: the avail_in stores below are count-group
+    * stores (zstream next_in/avail_in). Trusts: input holds input_len bytes
+    * (the row data buffer, caller contract). */
+#ifdef __SAFE_C__
+   /* Total input extent (the parameter, before the loop mutates 'input_len');
+    * re-forge next_in as a fresh pair each iteration (the _View z_stream
+    * count-group model). Callers pass (NULL, 0) for flush-only calls. */
+   size_t entry_len = input_len;
+   if (input == NULL)
+   {
+      png_ptr->zstream.next_in = NULL;
+      png_ptr->zstream.avail_in = 0;
+   }
+   else
+   {
+      png_ptr->zstream.next_in = forge_cbytes(input, input_len);
+      png_ptr->zstream.avail_in = 0;
+   }
+#else
+   png_ptr->zstream.next_in = forge_cbytes(input, input_len);
    png_ptr->zstream.avail_in = 0; /* set below */
+#endif
    for (;;)
    {
       int ret;
@@ -980,14 +1062,38 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
       if (avail > input_len)
          avail = (uInt)input_len; /* safe because of the check */
 
+#ifdef __SAFE_C__
+      /* Re-forge next_in as a fresh pair with the true remaining extent (a
+       * self-store _Set is not atomic: extent stays stale, so a following
+       * count store above it traps). 'input_len' is the local before the
+       * decrement below, i.e. the bytes still available from the read
+       * position. */
+      if (input == NULL)
+      {
+         png_ptr->zstream.next_in = NULL;
+         png_ptr->zstream.avail_in = 0;
+      }
+      else
+      {
+            size_t remaining = input_len;
+            png_ptr->zstream.next_in =
+               forge_cbytes_off(input, entry_len - input_len, remaining);
+            png_ptr->zstream.avail_in = avail;
+      }
+#else
       png_ptr->zstream.avail_in = avail;
+#endif
       input_len -= avail;
 
       ret = deflate(&png_ptr->zstream, input_len > 0 ? Z_NO_FLUSH : flush);
 
       /* Include as-yet unconsumed input */
       input_len += png_ptr->zstream.avail_in;
+#ifdef __SAFE_C__
+      _Set(png_ptr->zstream.next_in, png_ptr->zstream.avail_in, png_ptr->zstream.next_in, 0);
+#else
       png_ptr->zstream.avail_in = 0;
+#endif
 
       /* OUTPUT: write complete IDAT chunks when avail_out drops to zero. Note
        * that these two zstream fields are preserved across the calls, therefore
@@ -995,7 +1101,12 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
        */
       if (png_ptr->zstream.avail_out == 0)
       {
-         png_byte *data = png_ptr->zbuffer_list->output;
+         png_byte *data;
+         /* zbuffer_list is nonnull here (just claimed/allocated above).
+          * output is declared [1] but really zbuffer_size bytes: forge the
+          * real extent (covers the next_out count-group store and the hardened
+          * fwrite in the io callback below). */
+         PNG_UNSAFE_BEGIN data = forge_bytes(png_ptr->zbuffer_list->output, png_ptr->zbuffer_size); PNG_UNSAFE_END;
          uInt size = png_ptr->zbuffer_size;
 
          /* Write an IDAT containing the data then reset the buffer.  The
@@ -1055,7 +1166,12 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
          /* This is the end of the IDAT data; any pending output must be
           * flushed.  For small PNG files we may still be at the beginning.
           */
-         png_byte *data = png_ptr->zbuffer_list->output;
+         png_byte *data;
+         /* zbuffer_list is nonnull here (just claimed/allocated above).
+          * output is declared [1] but really zbuffer_size bytes: forge the
+          * real extent (covers optimize_cmf's 2-byte read and the hardened
+          * fwrite in the io callback below). */
+         PNG_UNSAFE_BEGIN data = forge_bytes(png_ptr->zbuffer_list->output, png_ptr->zbuffer_size); PNG_UNSAFE_END;
          uInt size = png_ptr->zbuffer_size - png_ptr->zstream.avail_out;
 
 #ifdef PNG_WRITE_OPTIMIZE_CMF_SUPPORTED
@@ -1088,7 +1204,7 @@ png_compress_IDAT(png_struct *png_ptr, const png_byte *input, size_t input_len,
       {
          /* This is an error condition. */
          png_zstream_error(png_ptr, ret);
-         png_error(png_ptr, png_ptr->zstream.msg);
+         PNG_UNSAFE_BEGIN png_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END; /* zstream.msg may be NULL */
       }
    }
 }
@@ -1099,7 +1215,7 @@ png_write_IEND(png_struct *png_ptr)
 {
    png_debug(1, "in png_write_IEND");
 
-   png_write_complete_chunk(png_ptr, png_IEND, NULL, 0);
+   PNG_UNSAFE_BEGIN png_write_complete_chunk(png_ptr, png_IEND, NULL, 0); PNG_UNSAFE_END; /* IEND has no data */
    png_ptr->mode |= PNG_HAVE_IEND;
 }
 
@@ -1140,7 +1256,7 @@ png_write_sRGB(png_struct *png_ptr, int srgb_intent)
 /* Write an iCCP chunk */
 void /* PRIVATE */
 png_write_iCCP(png_struct *png_ptr, const char *name,
-    const png_byte *profile, png_uint_32 profile_len)
+    const png_byte * __counted_by(profile_len) profile, png_uint_32 profile_len)
 {
    png_uint_32 name_len;
    png_byte new_name[81]; /* 1 byte for the compression byte */
@@ -1186,7 +1302,7 @@ png_write_iCCP(png_struct *png_ptr, const char *name,
 
    /* Allow for keyword terminator and compression byte */
    if (png_text_compress(png_ptr, png_iCCP, &comp, name_len) != Z_OK)
-      png_error(png_ptr, png_ptr->zstream.msg);
+      PNG_UNSAFE_BEGIN png_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END; /* zstream.msg may be NULL */
 
    png_write_chunk_header(png_ptr, png_iCCP, name_len + comp.output_len);
 
@@ -1212,7 +1328,7 @@ png_write_sPLT(png_struct *png_ptr, const png_sPLT_t *spalette)
 
    png_debug(1, "in png_write_sPLT");
 
-   name_len = png_check_keyword(png_ptr, spalette->name, new_name);
+   PNG_UNSAFE_BEGIN name_len = png_check_keyword(png_ptr, spalette->name, new_name); PNG_UNSAFE_END; /* name is NUL-terminated */
 
    if (name_len == 0)
       png_error(png_ptr, "sPLT: invalid keyword");
@@ -1225,7 +1341,9 @@ png_write_sPLT(png_struct *png_ptr, const png_sPLT_t *spalette)
 
    png_write_chunk_data(png_ptr, &spalette->depth, 1);
 
-   /* Loop through each palette entry, writing appropriately */
+   /* Loop through each palette entry, writing appropriately.  spalette->entries
+    * is nonnull and holds nentries entries (set by png_set_sPLT / the reader). */
+   PNG_UNSAFE_BEGIN
    for (ep = spalette->entries; ep<spalette->entries + spalette->nentries; ep++)
    {
       if (spalette->depth == 8)
@@ -1248,6 +1366,7 @@ png_write_sPLT(png_struct *png_ptr, const png_sPLT_t *spalette)
 
       png_write_chunk_data(png_ptr, entrybuf, entry_size);
    }
+   PNG_UNSAFE_END;
 
    png_write_chunk_end(png_ptr);
 }
@@ -1537,7 +1656,7 @@ png_write_mDCV_fixed(png_struct *png_ptr,
 #ifdef PNG_WRITE_eXIf_SUPPORTED
 /* Write the Exif data */
 void /* PRIVATE */
-png_write_eXIf(png_struct *png_ptr, png_byte *exif, int num_exif)
+png_write_eXIf(png_struct *png_ptr, png_byte * __counted_by(num_exif) exif, int num_exif)
 {
    int i;
    png_byte buf[1];
@@ -1577,11 +1696,17 @@ png_write_hIST(png_struct *png_ptr, const png_uint_16 *hist, int num_hist)
 
    png_write_chunk_header(png_ptr, png_hIST, (png_uint_32)(num_hist * 2));
 
-   for (i = 0; i < num_hist; i++)
+#ifdef __SAFE_C__
+   { const png_uint_16 * __bidi_indexable hv;
+     PNG_UNSAFE_BEGIN hv = __unsafe_forge_bidi_indexable(const png_uint_16 *,  hist, ((size_t)(((size_t)((size_t)num_hist))) * sizeof(*((const png_uint_16 *)0)))); PNG_UNSAFE_END;
+#else
+   { const png_uint_16 *hv = hist;
+#endif
+     for (i = 0; i < num_hist; i++)
    {
-      png_save_uint_16(buf, hist[i]);
+      png_save_uint_16(buf, hv[i]);
       png_write_chunk_data(png_ptr, buf, 2);
-   }
+   } }
 
    png_write_chunk_end(png_ptr);
 }
@@ -1624,7 +1749,7 @@ png_write_tEXt(png_struct *png_ptr, const char *key, const char *text,
    png_write_chunk_data(png_ptr, new_key, key_len + 1);
 
    if (text_len != 0)
-      png_write_chunk_data(png_ptr, (const png_byte *)text, text_len);
+      png_write_chunk_data(png_ptr, PNG_BYTES_VIEW(text), text_len);
 
    png_write_chunk_end(png_ptr);
 }
@@ -1661,11 +1786,11 @@ png_write_zTXt(png_struct *png_ptr, const char *key, const char *text,
    ++key_len;
 
    /* Compute the compressed data; do it now for the length */
-   png_text_compress_init(&comp, (const png_byte *)text,
+   png_text_compress_init(&comp, PNG_BYTES_VIEW(text),
        text == NULL ? 0 : strlen(text));
 
    if (png_text_compress(png_ptr, png_zTXt, &comp, key_len) != Z_OK)
-      png_error(png_ptr, png_ptr->zstream.msg);
+      PNG_UNSAFE_BEGIN png_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END; /* zstream.msg may be NULL */
 
    /* Write start of chunk */
    png_write_chunk_header(png_ptr, png_zTXt, key_len + comp.output_len);
@@ -1746,12 +1871,12 @@ png_write_iTXt(png_struct *png_ptr, int compression, const char *key,
    else
       prefix_len = (png_uint_32)(prefix_len + lang_key_len);
 
-   png_text_compress_init(&comp, (const png_byte *)text, strlen(text));
+   png_text_compress_init(&comp, PNG_BYTES_VIEW(text), strlen(text));
 
    if (compression != 0)
    {
       if (png_text_compress(png_ptr, png_iTXt, &comp, prefix_len) != Z_OK)
-         png_error(png_ptr, png_ptr->zstream.msg);
+         PNG_UNSAFE_BEGIN png_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END; /* zstream.msg may be NULL */
    }
 
    else
@@ -1767,15 +1892,15 @@ png_write_iTXt(png_struct *png_ptr, int compression, const char *key,
 
    png_write_chunk_data(png_ptr, new_key, key_len);
 
-   png_write_chunk_data(png_ptr, (const png_byte *)lang, lang_len);
+   png_write_chunk_data(png_ptr, PNG_BYTES_VIEW(lang), lang_len);
 
-   png_write_chunk_data(png_ptr, (const png_byte *)lang_key, lang_key_len);
+   png_write_chunk_data(png_ptr, PNG_BYTES_VIEW(lang_key), lang_key_len);
 
    if (compression != 0)
       png_write_compressed_data_out(png_ptr, &comp);
 
    else
-      png_write_chunk_data(png_ptr, (const png_byte *)text, comp.output_len);
+      png_write_chunk_data(png_ptr, PNG_BYTES_VIEW(text), comp.output_len);
 
    png_write_chunk_end(png_ptr);
 }
@@ -1820,7 +1945,7 @@ png_write_pCAL(png_struct *png_ptr, char *purpose, png_int_32 X0,
    if (type >= PNG_EQUATION_LAST)
       png_error(png_ptr, "Unrecognized equation type for pCAL chunk");
 
-   purpose_len = png_check_keyword(png_ptr, purpose, new_purpose);
+   PNG_UNSAFE_BEGIN purpose_len = png_check_keyword(png_ptr, purpose, new_purpose); PNG_UNSAFE_END; /* purpose is NUL-terminated */
 
    if (purpose_len == 0)
       png_error(png_ptr, "pCAL: invalid keyword");
@@ -1832,18 +1957,41 @@ png_write_pCAL(png_struct *png_ptr, char *purpose, png_int_32 X0,
    png_debug1(3, "pCAL units length = %d", (int)units_len);
    total_len = purpose_len + units_len + 10;
 
+#ifdef __SAFE_C__
+   char ** __bidi_indexable pv;
+   PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(char **,  params, ((size_t)(((size_t)((size_t)nparams))) * sizeof(*((char **)0)))); PNG_UNSAFE_END;
+   { size_t * __bidi_indexable plv;
+     /* Forge the fresh allocation as bytes, then cast to the element type
+      * (the skill's rule: a fresh allocation forges cleanly only as bytes;
+      * a multi-byte element type trips the runtime forge bounds check).
+      */
+     PNG_UNSAFE_BEGIN plv = (size_t * __bidi_indexable)
+         __unsafe_forge_bidi_indexable(void *,
+         png_malloc(png_ptr, (size_t)nparams * (sizeof (size_t))),
+         (size_t)nparams * sizeof (size_t)); PNG_UNSAFE_END;
+     params_len = plv;
+#else
    params_len = (size_t *)png_malloc(png_ptr,
        (size_t)nparams * (sizeof (size_t)));
+#endif
 
    /* Find the length of each parameter, making sure we don't count the
     * null terminator for the last parameter.
     */
    for (i = 0; i < nparams; i++)
    {
+#ifdef __SAFE_C__
+      plv[i] = png_str_len(pv[i]) + (i == nparams - 1 ? 0 : 1);
+#else
       params_len[i] = strlen(params[i]) + (i == nparams - 1 ? 0 : 1);
+#endif
       png_debug2(3, "pCAL parameter %d length = %lu", i,
           (unsigned long)params_len[i]);
+#ifdef __SAFE_C__
+      total_len += plv[i];
+#else
       total_len += params_len[i];
+#endif
    }
 
    png_debug1(3, "pCAL total length = %d", (int)total_len);
@@ -1854,15 +2002,22 @@ png_write_pCAL(png_struct *png_ptr, char *purpose, png_int_32 X0,
    buf[8] = (png_byte)type;
    buf[9] = (png_byte)nparams;
    png_write_chunk_data(png_ptr, buf, 10);
-   png_write_chunk_data(png_ptr, (const png_byte *)units, (size_t)units_len);
+   png_write_chunk_data(png_ptr, PNG_BYTES_VIEW(units), (size_t)units_len);
 
    for (i = 0; i < nparams; i++)
    {
+#ifdef __SAFE_C__
+      PNG_UNSAFE_BEGIN png_write_chunk_data(png_ptr, PNG_BYTES_VIEW(pv[i]), plv[i]); PNG_UNSAFE_END; /* pv[i] is NUL-terminated */
+#else
       png_write_chunk_data(png_ptr, (const png_byte *)params[i], params_len[i]);
+#endif
    }
 
    png_free(png_ptr, params_len);
    png_write_chunk_end(png_ptr);
+#ifdef __SAFE_C__
+   }
+#endif
 }
 #endif
 
@@ -1888,8 +2043,16 @@ png_write_sCAL_s(png_struct *png_ptr, int unit, const char *width,
    }
 
    buf[0] = (png_byte)unit;
+#ifdef __SAFE_C__
+   PNG_MEMCPY_TO(buf + 1, width, wlen + 1); /* Trusts: buf is a 64-byte local array (total_len <= 64 checked above); width is NUL-terminated so holds wlen+1 bytes */
+#else
    memcpy(buf + 1, width, wlen + 1);      /* Append the '\0' here */
+#endif
+#ifdef __SAFE_C__
+   PNG_MEMCPY_TO(buf + wlen + 2, height, hlen); /* Trusts: buf is a 64-byte local array (total_len <= 64 checked above); height holds hlen bytes */
+#else
    memcpy(buf + wlen + 2, height, hlen);  /* Do NOT append the '\0' here */
+#endif
 
    png_debug1(3, "sCAL total length = %u", (unsigned int)total_len);
    png_write_complete_chunk(png_ptr, png_sCAL, buf, total_len);
@@ -2044,9 +2207,10 @@ png_write_start_row(png_struct *png_ptr)
    png_ptr->maximum_pixel_depth = (png_byte)usr_pixel_depth;
 
    /* Set up row buffer */
-   png_ptr->row_buf = png_voidcast(png_byte *, png_malloc(png_ptr, buf_size));
+   png_ptr->row_buf = png_alloc_bytes(png_malloc(png_ptr, buf_size));
 
-   png_ptr->row_buf[0] = PNG_FILTER_VALUE_NONE;
+   /* row_buf was just allocated above (png_malloc errors out on failure). */
+   PNG_UNSAFE_BEGIN png_ptr->row_buf[0] = PNG_FILTER_VALUE_NONE; PNG_UNSAFE_END;
 
 #ifdef PNG_WRITE_FILTER_SUPPORTED
    filters = png_ptr->do_filter;
@@ -2067,8 +2231,7 @@ png_write_start_row(png_struct *png_ptr)
    {
       int num_filters = 0;
 
-      png_ptr->try_row = png_voidcast(png_byte *,
-          png_malloc(png_ptr, buf_size));
+      png_ptr->try_row = png_alloc_bytes(png_malloc(png_ptr, buf_size));
 
       if (filters & PNG_FILTER_SUB)
          num_filters++;
@@ -2083,7 +2246,7 @@ png_write_start_row(png_struct *png_ptr)
          num_filters++;
 
       if (num_filters > 1)
-         png_ptr->tst_row = png_voidcast(png_byte *, png_malloc(png_ptr,
+         png_ptr->tst_row = png_alloc_bytes(png_malloc(png_ptr,
              buf_size));
    }
 
@@ -2091,7 +2254,7 @@ png_write_start_row(png_struct *png_ptr)
     * filters.
     */
    if ((filters & (PNG_FILTER_AVG | PNG_FILTER_UP | PNG_FILTER_PAETH)) != 0)
-      png_ptr->prev_row = png_voidcast(png_byte *,
+      png_ptr->prev_row = png_alloc_bytes(
           png_calloc(png_ptr, buf_size));
 #endif /* WRITE_FILTER */
 
@@ -2177,9 +2340,9 @@ png_write_finish_row(png_struct *png_ptr)
       if (png_ptr->pass < 7)
       {
          if (png_ptr->prev_row != NULL)
-            memset(png_ptr->prev_row, 0,
+            PNG_MEMSET_TO(png_ptr->prev_row, 0,
                 PNG_ROWBYTES(png_ptr->usr_channels *
-                png_ptr->usr_bit_depth, png_ptr->width) + 1);
+                png_ptr->usr_bit_depth, png_ptr->width) + 1); /* Trusts: prev_row holds rowbytes+1 bytes (allocated by the row-init code) */
 
          return;
       }
@@ -2188,7 +2351,7 @@ png_write_finish_row(png_struct *png_ptr)
 
    /* If we get here, we've just written the last row, so we need
       to flush the compressor */
-   png_compress_IDAT(png_ptr, NULL, 0, Z_FINISH);
+   PNG_UNSAFE_BEGIN png_compress_IDAT(png_ptr, NULL, 0, Z_FINISH); PNG_UNSAFE_END; /* flush with no input */
 }
 
 #ifdef PNG_WRITE_INTERLACING_SUPPORTED
@@ -2203,6 +2366,11 @@ void /* PRIVATE */
 png_do_write_interlace(png_row_info *row_info, png_byte *row, int pass)
 {
    png_debug(1, "in png_do_write_interlace");
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    /* We don't have to do anything on the last pass (6) */
    if (pass < 6)
@@ -2220,14 +2388,14 @@ png_do_write_interlace(png_row_info *row_info, png_byte *row, int pass)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            dp = row;
+            dp = rrow;
             d = 0;
             shift = 7;
 
             for (i = png_pass_start[pass]; i < row_width;
                i += png_pass_inc[pass])
             {
-               sp = row + (size_t)(i >> 3);
+               sp = rrow + (size_t)(i >> 3);
                value = (int)(*sp >> (7 - (int)(i & 0x07))) & 0x01;
                d |= (value << shift);
 
@@ -2258,14 +2426,14 @@ png_do_write_interlace(png_row_info *row_info, png_byte *row, int pass)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            dp = row;
+            dp = rrow;
             shift = 6;
             d = 0;
 
             for (i = png_pass_start[pass]; i < row_width;
                i += png_pass_inc[pass])
             {
-               sp = row + (size_t)(i >> 2);
+               sp = rrow + (size_t)(i >> 2);
                value = (*sp >> ((3 - (int)(i & 0x03)) << 1)) & 0x03;
                d |= (value << shift);
 
@@ -2295,13 +2463,13 @@ png_do_write_interlace(png_row_info *row_info, png_byte *row, int pass)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            dp = row;
+            dp = rrow;
             shift = 4;
             d = 0;
             for (i = png_pass_start[pass]; i < row_width;
                 i += png_pass_inc[pass])
             {
-               sp = row + (size_t)(i >> 1);
+               sp = rrow + (size_t)(i >> 1);
                value = (*sp >> ((1 - (int)(i & 0x01)) << 2)) & 0x0f;
                d |= (value << shift);
 
@@ -2330,7 +2498,7 @@ png_do_write_interlace(png_row_info *row_info, png_byte *row, int pass)
             size_t pixel_bytes;
 
             /* Start at the beginning */
-            dp = row;
+            dp = rrow;
 
             /* Find out how many bytes each pixel takes up */
             pixel_bytes = (row_info->pixel_depth >> 3);
@@ -2340,7 +2508,7 @@ png_do_write_interlace(png_row_info *row_info, png_byte *row, int pass)
                i += png_pass_inc[pass])
             {
                /* Find out where the original pixel is */
-               sp = row + (size_t)i * pixel_bytes;
+               sp = rrow + (size_t)i * pixel_bytes;
 
                /* Move the pixel */
                if (dp != sp)
@@ -2383,9 +2551,10 @@ png_setup_sub_row(png_struct *png_ptr, png_uint_32 bpp,
    size_t sum = 0;
    unsigned int v;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_SUB;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_SUB; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1; i < bpp;
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1); i < bpp;
         i++, rp++, dp++)
    {
       v = *dp = *rp;
@@ -2396,7 +2565,7 @@ png_setup_sub_row(png_struct *png_ptr, png_uint_32 bpp,
 #endif
    }
 
-   for (lp = png_ptr->row_buf + 1; i < row_bytes;
+   for (lp = (png_row_buf_view(png_ptr) + 1); i < row_bytes;
       i++, rp++, lp++, dp++)
    {
       v = *dp = (png_byte)(((int)*rp - (int)*lp) & 0xff);
@@ -2420,15 +2589,16 @@ png_setup_sub_row_only(png_struct *png_ptr, png_uint_32 bpp,
    png_byte *rp, *dp, *lp;
    size_t i;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_SUB;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_SUB; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1; i < bpp;
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1); i < bpp;
         i++, rp++, dp++)
    {
       *dp = *rp;
    }
 
-   for (lp = png_ptr->row_buf + 1; i < row_bytes;
+   for (lp = (png_row_buf_view(png_ptr) + 1); i < row_bytes;
       i++, rp++, lp++, dp++)
    {
       *dp = (png_byte)(((int)*rp - (int)*lp) & 0xff);
@@ -2443,10 +2613,11 @@ png_setup_up_row(png_struct *png_ptr, size_t row_bytes, size_t lmins)
    size_t sum = 0;
    unsigned int v;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_UP;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_UP; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1,
-       pp = png_ptr->prev_row + 1; i < row_bytes;
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1),
+       pp = (png_prev_row_view(png_ptr) + 1); i < row_bytes;
        i++, rp++, pp++, dp++)
    {
       v = *dp = (png_byte)(((int)*rp - (int)*pp) & 0xff);
@@ -2468,10 +2639,11 @@ png_setup_up_row_only(png_struct *png_ptr, size_t row_bytes)
    png_byte *rp, *dp, *pp;
    size_t i;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_UP;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_UP; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1,
-       pp = png_ptr->prev_row + 1; i < row_bytes;
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1),
+       pp = (png_prev_row_view(png_ptr) + 1); i < row_bytes;
        i++, rp++, pp++, dp++)
    {
       *dp = (png_byte)(((int)*rp - (int)*pp) & 0xff);
@@ -2487,10 +2659,11 @@ png_setup_avg_row(png_struct *png_ptr, png_uint_32 bpp,
    size_t sum = 0;
    unsigned int v;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_AVG;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_AVG; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1,
-       pp = png_ptr->prev_row + 1; i < bpp; i++)
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1),
+       pp = (png_prev_row_view(png_ptr) + 1); i < bpp; i++)
    {
       v = *dp++ = (png_byte)(((int)*rp++ - ((int)*pp++ / 2)) & 0xff);
 
@@ -2501,7 +2674,7 @@ png_setup_avg_row(png_struct *png_ptr, png_uint_32 bpp,
 #endif
    }
 
-   for (lp = png_ptr->row_buf + 1; i < row_bytes; i++)
+   for (lp = (png_row_buf_view(png_ptr) + 1); i < row_bytes; i++)
    {
       v = *dp++ = (png_byte)(((int)*rp++ - (((int)*pp++ + (int)*lp++) / 2))
           & 0xff);
@@ -2525,15 +2698,16 @@ png_setup_avg_row_only(png_struct *png_ptr, png_uint_32 bpp,
    png_byte *rp, *dp, *pp, *lp;
    png_uint_32 i;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_AVG;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_AVG; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1,
-       pp = png_ptr->prev_row + 1; i < bpp; i++)
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1),
+       pp = (png_prev_row_view(png_ptr) + 1); i < bpp; i++)
    {
       *dp++ = (png_byte)(((int)*rp++ - ((int)*pp++ / 2)) & 0xff);
    }
 
-   for (lp = png_ptr->row_buf + 1; i < row_bytes; i++)
+   for (lp = (png_row_buf_view(png_ptr) + 1); i < row_bytes; i++)
    {
       *dp++ = (png_byte)(((int)*rp++ - (((int)*pp++ + (int)*lp++) / 2))
           & 0xff);
@@ -2549,10 +2723,11 @@ png_setup_paeth_row(png_struct *png_ptr, png_uint_32 bpp,
    size_t sum = 0;
    unsigned int v;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_PAETH;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_PAETH; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1,
-       pp = png_ptr->prev_row + 1; i < bpp; i++)
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1),
+       pp = (png_prev_row_view(png_ptr) + 1); i < bpp; i++)
    {
       v = *dp++ = (png_byte)(((int)*rp++ - (int)*pp++) & 0xff);
 
@@ -2563,7 +2738,7 @@ png_setup_paeth_row(png_struct *png_ptr, png_uint_32 bpp,
 #endif
    }
 
-   for (lp = png_ptr->row_buf + 1, cp = png_ptr->prev_row + 1; i < row_bytes;
+   for (lp = (png_row_buf_view(png_ptr) + 1), cp = (png_prev_row_view(png_ptr) + 1); i < row_bytes;
         i++)
    {
       int a, b, c, pa, pb, pc, p;
@@ -2608,15 +2783,16 @@ png_setup_paeth_row_only(png_struct *png_ptr, png_uint_32 bpp,
    png_byte *rp, *dp, *pp, *cp, *lp;
    size_t i;
 
-   png_ptr->try_row[0] = PNG_FILTER_VALUE_PAETH;
+   /* try_row is allocated by png_write_start_row. */
+      PNG_UNSAFE_BEGIN png_ptr->try_row[0] = PNG_FILTER_VALUE_PAETH; PNG_UNSAFE_END;
 
-   for (i = 0, rp = png_ptr->row_buf + 1, dp = png_ptr->try_row + 1,
-       pp = png_ptr->prev_row + 1; i < bpp; i++)
+   for (i = 0, rp = (png_row_buf_view(png_ptr) + 1), dp = (png_try_row_view(png_ptr) + 1),
+       pp = (png_prev_row_view(png_ptr) + 1); i < bpp; i++)
    {
       *dp++ = (png_byte)(((int)*rp++ - (int)*pp++) & 0xff);
    }
 
-   for (lp = png_ptr->row_buf + 1, cp = png_ptr->prev_row + 1; i < row_bytes;
+   for (lp = (png_row_buf_view(png_ptr) + 1), cp = (png_prev_row_view(png_ptr) + 1); i < row_bytes;
         i++)
    {
       int a, b, c, pa, pb, pc, p;
@@ -2663,7 +2839,7 @@ png_write_find_filter(png_struct *png_ptr, png_row_info *row_info)
    /* Find out how many bytes offset each pixel is */
    bpp = (row_info->pixel_depth + 7) >> 3;
 
-   row_buf = png_ptr->row_buf;
+   row_buf = png_row_buf_view(png_ptr);
    mins = PNG_SIZE_MAX - 256/* so we can detect potential overflow of the
                                running sum */;
 
@@ -2834,7 +3010,8 @@ png_write_find_filter(png_struct *png_ptr, png_row_info *row_info)
    }
 
    /* Do the actual writing of the filtered row data from the chosen filter. */
-   png_write_filtered_row(png_ptr, best_row, row_info->rowbytes+1);
+   /* best_row is nonnull (row_buf/try_row, allocated by png_write_start_row). */
+   PNG_UNSAFE_BEGIN png_write_filtered_row(png_ptr, best_row, row_info->rowbytes+1); PNG_UNSAFE_END;
 
 #endif /* WRITE_FILTER */
 }

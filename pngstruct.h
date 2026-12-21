@@ -87,32 +87,32 @@ struct png_struct_def
 {
 #ifdef PNG_SETJMP_SUPPORTED
    jmp_buf jmp_buf_local;     /* New name in 1.6.0 for jmp_buf in png_struct */
-   png_longjmp_ptr longjmp_fn;/* setjmp non-local goto function. */
-   jmp_buf *jmp_buf_ptr;      /* passed to longjmp_fn */
+   png_longjmp_ptr PNG_NULLABLE longjmp_fn;/* setjmp non-local goto function. */
+   jmp_buf * PNG_NULLABLE jmp_buf_ptr;      /* passed to longjmp_fn */
    size_t jmp_buf_size;       /* size of the above, if allocated */
 #endif
-   png_error_ptr error_fn;    /* function for printing errors and aborting */
+   png_error_ptr PNG_NULLABLE error_fn;    /* function for printing errors and aborting */
 #ifdef PNG_WARNINGS_SUPPORTED
-   png_error_ptr warning_fn;  /* function for printing warnings */
+   png_error_ptr PNG_NULLABLE warning_fn;  /* function for printing warnings */
 #endif
-   void *error_ptr;       /* user supplied struct for error functions */
-   png_rw_ptr write_data_fn;  /* function for writing output data */
-   png_rw_ptr read_data_fn;   /* function for reading input data */
-   void *io_ptr;          /* ptr to application struct for I/O functions */
+   void * PNG_NULLABLE error_ptr;       /* user supplied struct for error functions */
+   PNG_NULLABLE png_rw_ptr write_data_fn;  /* function for writing output data */
+   PNG_NULLABLE png_rw_ptr read_data_fn;   /* function for reading input data */
+   void * PNG_NULLABLE io_ptr;          /* ptr to application struct for I/O functions */
 
 #ifdef PNG_READ_USER_TRANSFORM_SUPPORTED
-   png_user_transform_ptr read_user_transform_fn; /* user read transform */
+   png_user_transform_ptr PNG_NULLABLE read_user_transform_fn; /* user read transform */
 #endif
 
 #ifdef PNG_WRITE_USER_TRANSFORM_SUPPORTED
-   png_user_transform_ptr write_user_transform_fn; /* user write transform */
+   png_user_transform_ptr PNG_NULLABLE write_user_transform_fn; /* user write transform */
 #endif
 
 /* These were added in libpng-1.0.2 */
 #ifdef PNG_USER_TRANSFORM_PTR_SUPPORTED
 #if defined(PNG_READ_USER_TRANSFORM_SUPPORTED) || \
     defined(PNG_WRITE_USER_TRANSFORM_SUPPORTED)
-   void *user_transform_ptr; /* user supplied struct for user transform */
+   void * PNG_NULLABLE user_transform_ptr; /* user supplied struct for user transform */
    png_byte user_transform_depth;    /* bit depth of user transformed pixels */
    png_byte user_transform_channels; /* channels in user transformed pixels */
 #endif
@@ -126,7 +126,7 @@ struct png_struct_def
    z_stream    zstream;       /* decompression structure */
 
 #ifdef PNG_WRITE_SUPPORTED
-   png_compression_buffer *zbuffer_list; /* Created on demand during write */
+   png_compression_buffer * PNG_NULLABLE zbuffer_list; /* Created on demand during write */
    uInt                    zbuffer_size; /* size of the actual buffer */
 
    int zlib_level;            /* holds zlib compression level */
@@ -166,25 +166,25 @@ struct png_struct_def
    png_uint_32 iwidth;        /* width of current interlaced row in pixels */
    png_uint_32 row_number;    /* current row in interlace pass */
    png_uint_32 chunk_name;    /* PNG_CHUNK() id of current chunk */
-   png_byte *prev_row;        /* buffer to save previous (unfiltered) row.
+   png_byte * PNG_NULLABLE prev_row;        /* buffer to save previous (unfiltered) row.
                                * While reading this is a pointer into
                                * big_prev_row; while writing it is separately
                                * allocated if needed.
                                */
-   png_byte *row_buf;         /* buffer to save current (unfiltered) row.
+   png_byte * PNG_NULLABLE row_buf;         /* buffer to save current (unfiltered) row.
                                * While reading, this is a pointer into
                                * big_row_buf; while writing it is separately
                                * allocated.
                                */
 #ifdef PNG_WRITE_FILTER_SUPPORTED
-   png_byte *try_row;    /* buffer to save trial row when filtering */
-   png_byte *tst_row;    /* buffer to save best trial row when filtering */
+   png_byte * PNG_NULLABLE try_row;    /* buffer to save trial row when filtering */
+   png_byte * PNG_NULLABLE tst_row;    /* buffer to save best trial row when filtering */
 #endif
    size_t info_rowbytes;      /* Added in 1.5.4: cache of updated row bytes */
 
    png_uint_32 idat_size;     /* current IDAT size for read */
    png_uint_32 crc;           /* current chunk CRC value */
-   png_color *palette;        /* palette from the input file */
+   png_color * PNG_NULLABLE palette;        /* palette from the input file */
    png_uint_16 num_palette;   /* number of color entries in palette */
 
 /* Added at libpng-1.5.10 */
@@ -227,7 +227,7 @@ struct png_struct_def
 #endif /* bKGD */
 
 #ifdef PNG_WRITE_FLUSH_SUPPORTED
-   png_flush_ptr output_flush_fn; /* Function for flushing output */
+   PNG_NULLABLE png_flush_ptr output_flush_fn; /* Function for flushing output */
    png_uint_32 flush_dist;    /* how many rows apart to flush, 0 - no flush */
    png_uint_32 flush_rows;    /* number of rows written since last flush */
 #endif
@@ -243,15 +243,16 @@ struct png_struct_def
    png_fixed_point chunk_gamma;  /* from cICP, iCCP, sRGB or gAMA */
    png_fixed_point default_gamma;/* from png_set_alpha_mode */
 
-   png_byte *gamma_table;     /* gamma table for 8-bit depth files */
-   png_uint_16 **gamma_16_table; /* gamma table for 16-bit depth files */
+   png_byte * PNG_NULLABLE gamma_table;     /* gamma table for 8-bit depth files */
+   /* Both the sub-tables and the table pointer may be NULL. */
+   png_uint_16 * PNG_NULLABLE * PNG_NULLABLE gamma_16_table; /* 16-bit gamma table */
 #if defined(PNG_READ_BACKGROUND_SUPPORTED) || \
    defined(PNG_READ_ALPHA_MODE_SUPPORTED) || \
    defined(PNG_READ_RGB_TO_GRAY_SUPPORTED)
-   png_byte *gamma_from_1;    /* converts from 1.0 to screen */
-   png_byte *gamma_to_1;      /* converts from file to 1.0 */
-   png_uint_16 **gamma_16_from_1; /* converts from 1.0 to screen */
-   png_uint_16 **gamma_16_to_1; /* converts from file to 1.0 */
+   png_byte * PNG_NULLABLE gamma_from_1;    /* converts from 1.0 to screen */
+   png_byte * PNG_NULLABLE gamma_to_1;      /* converts from file to 1.0 */
+   png_uint_16 * PNG_NULLABLE * PNG_NULLABLE gamma_16_from_1; /* 1.0 to screen */
+   png_uint_16 * PNG_NULLABLE * PNG_NULLABLE gamma_16_to_1; /* file to 1.0 */
 #endif /* READ_BACKGROUND || READ_ALPHA_MODE || RGB_TO_GRAY */
 #endif /* READ_GAMMA */
 
@@ -265,20 +266,20 @@ struct png_struct_def
 
 #if defined(PNG_tRNS_SUPPORTED) || defined(PNG_READ_BACKGROUND_SUPPORTED) \
  || defined(PNG_READ_EXPAND_SUPPORTED) || defined(PNG_READ_BACKGROUND_SUPPORTED)
-   png_byte *trans_alpha;           /* alpha values for paletted files */
+   png_byte * PNG_NULLABLE trans_alpha;           /* alpha values for paletted files */
    png_color_16 trans_color;  /* transparent color for non-paletted files */
 #endif
 
-   png_read_status_ptr read_row_fn;   /* called after each row is decoded */
-   png_write_status_ptr write_row_fn; /* called after each row is encoded */
+   png_read_status_ptr PNG_NULLABLE read_row_fn;   /* called after each row is decoded */
+   png_write_status_ptr PNG_NULLABLE write_row_fn; /* called after each row is encoded */
 #ifdef PNG_PROGRESSIVE_READ_SUPPORTED
-   png_progressive_info_ptr info_fn; /* called after header data fully read */
-   png_progressive_row_ptr row_fn;   /* called after a prog. row is decoded */
-   png_progressive_end_ptr end_fn;   /* called after image is complete */
-   png_byte *save_buffer_ptr;        /* current location in save_buffer */
-   png_byte *save_buffer;            /* buffer for previously read data */
-   png_byte *current_buffer_ptr;     /* current location in current_buffer */
-   png_byte *current_buffer;         /* buffer for recently used data */
+   png_progressive_info_ptr PNG_NULLABLE info_fn; /* called after header data fully read */
+   png_progressive_row_ptr PNG_NULLABLE row_fn;   /* called after a prog. row is decoded */
+   png_progressive_end_ptr PNG_NULLABLE end_fn;   /* called after image is complete */
+   png_byte * PNG_NULLABLE save_buffer_ptr;        /* current location in save_buffer */
+   png_byte * PNG_NULLABLE PNG_COUNTED_BY(save_buffer_max) save_buffer;            /* buffer for previously read data */
+   png_byte * PNG_NULLABLE current_buffer_ptr;     /* current location in current_buffer */
+   png_byte * PNG_NULLABLE current_buffer;         /* buffer for recently used data */
    png_uint_32 push_length;          /* size of current input chunk */
    png_uint_32 skip_length;          /* bytes to skip in input data */
    size_t save_buffer_size;          /* amount of data now in save_buffer */
@@ -290,8 +291,8 @@ struct png_struct_def
 #endif /* PROGRESSIVE_READ */
 
 #ifdef PNG_READ_QUANTIZE_SUPPORTED
-   png_byte *palette_lookup; /* lookup table for quantizing */
-   png_byte *quantize_index; /* index translation for palette files */
+   png_byte * PNG_NULLABLE palette_lookup; /* lookup table for quantizing */
+   png_byte * PNG_NULLABLE quantize_index; /* index translation for palette files */
 #endif
 
 /* Options */
@@ -302,16 +303,16 @@ struct png_struct_def
    png_uint_32 free_me;    /* flags items libpng is responsible for freeing */
 
 #ifdef PNG_USER_CHUNKS_SUPPORTED
-   void *user_chunk_ptr;
+   void * PNG_NULLABLE user_chunk_ptr;
 #ifdef PNG_READ_USER_CHUNKS_SUPPORTED
-   png_user_chunk_ptr read_user_chunk_fn; /* user read chunk handler */
+   png_user_chunk_ptr PNG_NULLABLE read_user_chunk_fn; /* user read chunk handler */
 #endif /* READ_USER_CHUNKS */
 #endif /* USER_CHUNKS */
 
 #ifdef PNG_SET_UNKNOWN_CHUNKS_SUPPORTED
    int          unknown_default; /* As PNG_HANDLE_* */
    unsigned int num_chunk_list;  /* Number of entries in the list */
-   png_byte *    chunk_list;      /* List of png_byte[5]; the textual chunk name
+   png_byte *    PNG_NULLABLE chunk_list;      /* List of png_byte[5]; the textual chunk name
                                   * followed by a PNG_HANDLE_* byte */
 #endif
 
@@ -362,19 +363,19 @@ struct png_struct_def
 
 /* New members added in libpng-1.0.2 but first enabled by default in 1.2.0 */
 #ifdef PNG_USER_MEM_SUPPORTED
-   void *mem_ptr;             /* user supplied struct for mem functions */
-   png_malloc_ptr malloc_fn;      /* function for allocating memory */
-   png_free_ptr free_fn;          /* function for freeing memory */
+   void * PNG_NULLABLE mem_ptr;             /* user supplied struct for mem functions (NULL: default allocator) */
+   png_malloc_ptr PNG_NULLABLE malloc_fn;      /* function for allocating memory (NULL: default) */
+   png_free_ptr PNG_NULLABLE free_fn;          /* function for freeing memory (NULL: default) */
 #endif
 
 /* New member added in libpng-1.0.13 and 1.2.0 */
-   png_byte *big_row_buf;         /* buffer to save current (unfiltered) row */
+   png_byte * PNG_NULLABLE big_row_buf;         /* buffer to save current (unfiltered) row */
 
 #ifdef PNG_READ_QUANTIZE_SUPPORTED
 /* The following three members were added at version 1.0.14 and 1.2.4 */
-   png_byte *index_to_palette;       /* where the original index currently is
+   png_byte * PNG_NULLABLE index_to_palette;       /* where the original index currently is
                                         in the palette */
-   png_byte *palette_to_index;       /* which original index points to this
+   png_byte * PNG_NULLABLE palette_to_index;       /* which original index points to this
                                          palette color */
 #endif
 
@@ -409,8 +410,8 @@ struct png_struct_def
 
 #ifdef PNG_READ_SUPPORTED
 /* New member added in libpng-1.2.30 */
-  png_byte        *read_buffer;      /* buffer for reading chunk data */
   size_t           read_buffer_size; /* current size of the buffer */
+  png_byte * PNG_NULLABLE PNG_COUNTED_BY(read_buffer_size) read_buffer;      /* buffer for reading chunk data */
 #endif
 #ifdef PNG_SEQUENTIAL_READ_SUPPORTED
   uInt             IDAT_read_size;   /* limit on read buffer size for IDAT */
@@ -422,7 +423,7 @@ struct png_struct_def
 #endif
 
 /* New member added in libpng-1.5.6 */
-   png_byte *big_prev_row;
+   png_byte * PNG_NULLABLE big_prev_row;
 
 /* New member added in libpng-1.5.7 */
    void (*read_filter[PNG_FILTER_VALUE_LAST-1])(png_row_info *row_info,
@@ -436,7 +437,7 @@ struct png_struct_def
  */
 #ifdef PNG_TARGET_CODE_IMPLEMENTATION /* file providing target specific code */
 #  ifdef PNG_TARGET_STORES_DATA
-      void *   target_data;
+       void * PNG_NULLABLE target_data;
 #  endif
    png_uint_32 target_state; /* managed by libpng */
 #endif

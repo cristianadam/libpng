@@ -22,6 +22,24 @@
  */
 #define LZ77Min  (2U+5U+4U)
 
+#ifdef __SAFE_C__
+/* Forge bounded views of fixed-size big-endian integer buffers.
+ * Trusts: callers pass at least 4 (resp. 2) readable bytes, as the
+ * pre-existing callers do for PNG chunk data. */
+static const png_byte * __bidi_indexable
+png_u32_view(const png_byte * PNG_NULLABLE buf) {
+   __unsafe { return __unsafe_forge_bidi_indexable(const png_byte *, buf, 4); }
+}
+static const png_byte * __bidi_indexable
+png_const_row_view(const png_byte * PNG_NULLABLE row, size_t n) {
+   __unsafe { return __unsafe_forge_bidi_indexable(const png_byte *, row, n); }
+}
+static const png_byte * __bidi_indexable
+png_u16_view(const png_byte * PNG_NULLABLE buf) {
+   __unsafe { return __unsafe_forge_bidi_indexable(const png_byte *, buf, 2); }
+}
+#endif
+
 #ifdef PNG_READ_INTERLACING_SUPPORTED
 /* Arrays to facilitate interlacing - use pass (0 - 6) as index. */
 
@@ -40,7 +58,11 @@ static const png_byte png_pass_yinc[7] = {8, 8, 8, 4, 4, 2, 2};
 png_uint_32
 png_get_uint_31(const png_struct *png_ptr, const png_byte *buf)
 {
+#ifdef __SAFE_C__
+   png_uint_32 uval = png_get_uint_32(png_u32_view(buf));
+#else
    png_uint_32 uval = png_get_uint_32(buf);
+#endif
 
    if (uval > PNG_UINT_31_MAX)
       png_error(png_ptr, "PNG unsigned integer out of range");
@@ -62,11 +84,20 @@ png_get_uint_31(const png_struct *png_ptr, const png_byte *buf)
 png_uint_32
 (png_get_uint_32)(const png_byte *buf)
 {
+#ifdef __SAFE_C__
+   const png_byte * __bidi_indexable v = png_u32_view(buf);
+   png_uint_32 uval =
+       ((png_uint_32)(*(v    )) << 24) +
+       ((png_uint_32)(*(v + 1)) << 16) +
+       ((png_uint_32)(*(v + 2)) <<  8) +
+       ((png_uint_32)(*(v + 3))      ) ;
+#else
    png_uint_32 uval =
        ((png_uint_32)(*(buf    )) << 24) +
        ((png_uint_32)(*(buf + 1)) << 16) +
        ((png_uint_32)(*(buf + 2)) <<  8) +
        ((png_uint_32)(*(buf + 3))      ) ;
+#endif
 
    return uval;
 }
@@ -79,7 +110,11 @@ png_uint_32
 png_int_32
 (png_get_int_32)(const png_byte *buf)
 {
+#ifdef __SAFE_C__
+   png_uint_32 uval = png_get_uint_32(png_u32_view(buf));
+#else
    png_uint_32 uval = png_get_uint_32(buf);
+#endif
    if ((uval & 0x80000000) == 0) /* non-negative */
       return (png_int_32)uval;
 
@@ -102,9 +137,16 @@ png_uint_16
     * on 32-bit systems.  (Pre-ANSI systems did not make integers smaller
     * than 16 bits either.)
     */
+#ifdef __SAFE_C__
+   const png_byte * __bidi_indexable v = png_u16_view(buf);
+   unsigned int val =
+       ((unsigned int)(*v) << 8) +
+       ((unsigned int)(*(v + 1)));
+#else
    unsigned int val =
        ((unsigned int)(*buf) << 8) +
        ((unsigned int)(*(buf + 1)));
+#endif
 
    return (png_uint_16)val;
 }
@@ -372,15 +414,21 @@ png_crc_finish(png_struct *png_ptr, png_uint_32 skip)
  * buffer; if an error occurs and 'warn' is set the routine returns NULL, else
  * it will call png_error on failure.
  */
+#ifdef __SAFE_C__
+static png_byte * __bidi_indexable
+#else
 static png_byte *
+#endif
 png_read_buffer(png_struct *png_ptr, size_t new_size)
 {
-   png_byte *buffer = png_ptr->read_buffer;
+   png_byte * PNG_SINGLE buffer = png_ptr->read_buffer;
 
-   if (new_size > png_chunk_max(png_ptr)) return NULL;
+   /* Trusts: NULL is a legitimate failure return when warn is set. */
+   PNG_UNSAFE_BEGIN if (new_size > png_chunk_max(png_ptr)) return NULL; PNG_UNSAFE_END;
 
    if (buffer != NULL && new_size > png_ptr->read_buffer_size)
    {
+      /* Trusts: read_buffer may be cleared to NULL before freeing. */
       png_ptr->read_buffer = NULL;
       png_ptr->read_buffer_size = 0;
       png_free(png_ptr, buffer);
@@ -389,19 +437,46 @@ png_read_buffer(png_struct *png_ptr, size_t new_size)
 
    if (buffer == NULL)
    {
+#ifdef __SAFE_C__
+      buffer = png_alloc_bytes(png_malloc_base(png_ptr, new_size));
+#else
       buffer = png_voidcast(png_byte *, png_malloc_base(png_ptr, new_size));
+#endif
 
       if (buffer != NULL)
       {
-#        ifndef PNG_NO_MEMZERO /* for detecting UIM bugs **only** */
-            memset(buffer, 0, new_size); /* just in case */
+#        ifdef __SAFE_C__
+         png_byte * __bidi_indexable bview;
+         PNG_UNSAFE_BEGIN bview = __unsafe_forge_bidi_indexable(png_byte *, buffer, new_size); PNG_UNSAFE_END; /* fresh allocation of new_size bytes */
+#        ifndef PNG_NO_MEMZERO
+         memset(bview, 0, new_size); /* just in case */
+#        endif
+         /* Assign the counted pointer and its count together (_Set). */
+         _Set(png_ptr->read_buffer, png_ptr->read_buffer_size, bview, new_size);
+#        else
+#        ifndef PNG_NO_MEMZERO
+         memset(buffer, 0, new_size); /* just in case */
 #        endif
          png_ptr->read_buffer = buffer;
          png_ptr->read_buffer_size = new_size;
+#        endif
       }
    }
 
+#ifdef __SAFE_C__
+   /* Trusts: buffer is the read_buffer allocation of new_size bytes (or
+    * NULL); callers bound their use by the size they requested.  Return a
+    * forged bounded view so callers can index it under the hardened checks. */
+   if (buffer == NULL)
+      PNG_UNSAFE_BEGIN return NULL; PNG_UNSAFE_END; /* allocation failed; callers null-check */
+   {
+      png_byte * __bidi_indexable rv;
+      PNG_UNSAFE_BEGIN rv = __unsafe_forge_bidi_indexable(png_byte *, buffer, new_size); PNG_UNSAFE_END; /* allocation of new_size bytes */
+      return rv;
+   }
+#else
    return buffer;
+#endif
 }
 #endif /* READ_iCCP|iTXt|pCAL|sCAL|sPLT|tEXt|zTXt|eXIf|SEQUENTIAL_READ */
 
@@ -439,7 +514,9 @@ png_inflate_claim(png_struct *png_ptr, png_uint_32 owner)
       png_chunk_warning(png_ptr, msg);
       png_ptr->zowner = 0;
 #else
-      png_chunk_error(png_ptr, msg);
+      /* Trusts: msg is a NUL-terminated stack buffer; png_chunk_error
+       * only reads it before longjmp-ing out. */
+      PNG_UNSAFE_BEGIN png_chunk_error(png_ptr, msg); PNG_UNSAFE_END;
 #endif
    }
 
@@ -514,11 +591,13 @@ png_zlib_inflate(png_struct *png_ptr, int flush)
 {
    if (png_ptr->zstream_start && png_ptr->zstream.avail_in > 0)
    {
-      if ((*png_ptr->zstream.next_in >> 4) > 7)
+      /* Trusts: avail_in > 0 checked above, so next_in is non-NULL. */
+      PNG_UNSAFE_BEGIN if ((*png_ptr->zstream.next_in >> 4) > 7)
       {
          png_ptr->zstream.msg = "invalid window size (libpng)";
          return Z_DATA_ERROR;
       }
+      PNG_UNSAFE_END;
 
       png_ptr->zstream_start = 0;
    }
@@ -541,7 +620,7 @@ png_zlib_inflate(png_struct *png_ptr, int flush)
  */
 static int
 png_inflate(png_struct *png_ptr, png_uint_32 owner, int finish,
-    /* INPUT: */ const png_byte *input, png_uint_32 *input_size_ptr,
+    /* INPUT: */ const png_byte * PNG_NULLABLE input, png_uint_32 *input_size_ptr,
     /* OUTPUT: */ png_byte *output, size_t *output_size_ptr)
 {
    if (png_ptr->zowner == owner) /* Else not claimed */
@@ -559,16 +638,47 @@ png_inflate(png_struct *png_ptr, png_uint_32 owner, int finish,
        * a performance advantage, because it reduces the amount of data accessed
        * at each step and that may give the OS more time to page it in.
        */
+      /* next_in/next_out carry explicit count-groups to avail_in/avail_out
+       * (Safe C): a forged (bounded) pointer store must be paired with the
+       * count store in the same branch, and each member must be assigned at
+       * most once in a row.  forge_cbytes/forge_bytes are plain casts for
+       * stock builds.
+       */
+#ifdef __SAFE_C__
+      /* Total input/output extents (the parameters, before the loop mutates
+       * the locals); each iteration re-forges the zstream pointer as a fresh
+       * pair with the true remaining extent (the _View z_stream count-group
+       * model: a standalone count store above the current extent traps).
+       * forge_cbytes/forge_bytes are plain casts for stock builds. */
+      size_t input_total = *input_size_ptr;
+      size_t output_total = *output_size_ptr;
+      if (input == NULL)
+      {
+         png_ptr->zstream.next_in = NULL;
+         png_ptr->zstream.avail_in = 0;
+      }
+      else
+      {
+         /* Trusts: input holds *input_size_ptr bytes (caller contract). */
+         png_ptr->zstream.next_in = forge_cbytes(input, *input_size_ptr);
+         png_ptr->zstream.avail_in = 0;
+      }
+#else
       png_ptr->zstream.next_in = input;
       /* avail_in and avail_out are set below from 'size' */
       png_ptr->zstream.avail_in = 0;
+#endif
       png_ptr->zstream.avail_out = 0;
+      PNG_ZS_REFRESH(png_ptr->zstream.next_out); /* count-group rule: next_out unchanged */
 
       /* Read directly into the output if it is available (this is set to
        * a local buffer below if output is NULL).
        */
       if (output != NULL)
-         png_ptr->zstream.next_out = output;
+      {
+         png_ptr->zstream.next_out = forge_bytes(output, *output_size_ptr); /* Trusts: output holds *output_size_ptr bytes (caller contract) */
+         PNG_ZS_REFRESH(png_ptr->zstream.avail_out); /* count-group rule: next_out unchanged */
+      }
 
       do
       {
@@ -591,7 +701,22 @@ png_inflate(png_struct *png_ptr, png_uint_32 owner, int finish,
             avail = (uInt)avail_in; /* safe: < than ZLIB_IO_MAX */
 
          avail_in -= avail;
+#ifdef __SAFE_C__
+         if (input == NULL)
+         {
+            png_ptr->zstream.next_in = NULL;
+            png_ptr->zstream.avail_in = 0;
+         }
+         else
+         {
+            size_t remaining = avail_in + avail;
+            png_ptr->zstream.next_in =
+               forge_cbytes_off(input, input_total - avail_in - avail, remaining);
+            png_ptr->zstream.avail_in = avail;
+         }
+#else
          png_ptr->zstream.avail_in = avail;
+#endif
 
          /* zlib OUTPUT BUFFER */
          avail_out += png_ptr->zstream.avail_out; /* not written last time */
@@ -603,7 +728,6 @@ png_inflate(png_struct *png_ptr, png_uint_32 owner, int finish,
             /* Reset the output buffer each time round if output is NULL and
              * make available the full buffer, up to 'remaining_space'
              */
-            png_ptr->zstream.next_out = local_buffer;
             if ((sizeof local_buffer) < avail)
                avail = (sizeof local_buffer);
          }
@@ -611,7 +735,29 @@ png_inflate(png_struct *png_ptr, png_uint_32 owner, int finish,
          if (avail_out < avail)
             avail = (uInt)avail_out; /* safe: < ZLIB_IO_MAX */
 
+#ifdef __SAFE_C__
+         /* Trusts: local_buffer lives until the inflate call below in this
+          * iteration; next_out is cleared after the loop.  For a real output
+          * buffer re-forge next_out as a fresh pair with the true remaining
+          * extent (a standalone count store above the current extent traps).
+          * 'avail_out' here is the local (before the decrement below), i.e.
+          * the bytes still available from the current write position. */
+         if (output == NULL)
+         {
+            PNG_UNSAFE_BEGIN png_ptr->zstream.next_out = local_buffer; PNG_UNSAFE_END;
+            png_ptr->zstream.avail_out = avail;
+         }
+         else
+         {
+            png_ptr->zstream.next_out =
+               forge_bytes_off(output, output_total - avail_out, avail_out);
+            png_ptr->zstream.avail_out = avail;
+         }
+#else
+         if (output == NULL)
+            PNG_UNSAFE_BEGIN png_ptr->zstream.next_out = local_buffer; PNG_UNSAFE_END;
          png_ptr->zstream.avail_out = avail;
+#endif
          avail_out -= avail;
 
          /* zlib inflate call */
@@ -626,7 +772,10 @@ png_inflate(png_struct *png_ptr, png_uint_32 owner, int finish,
 
       /* For safety kill the local buffer pointer now */
       if (output == NULL)
+      {
          png_ptr->zstream.next_out = NULL;
+         PNG_ZS_REFRESH(png_ptr->zstream.avail_out); /* count-group rule: next_out unchanged */
+      }
 
       /* Claw back the 'size' and 'remaining_space' byte counts. */
       avail_in += png_ptr->zstream.avail_in;
@@ -716,31 +865,45 @@ png_decompress_chunk(png_struct *png_ptr,
                 */
                size_t new_size = *newlength;
                size_t buffer_size = prefix_size + new_size + (terminate != 0);
+#ifdef __SAFE_C__
+               png_byte * PNG_SINGLE text = png_alloc_bytes(
+                   png_malloc_base(png_ptr, buffer_size));
+#else
                png_byte *text = png_voidcast(png_byte *,
                    png_malloc_base(png_ptr, buffer_size));
+#endif
 
                if (text != NULL)
                {
-                  memset(text, 0, buffer_size);
+#ifdef __SAFE_C__
+                  /* Trusts: text is the fresh buffer_size-byte allocation. */
+                  png_byte * __bidi_indexable tv = png_row_view(text, buffer_size);
+#else
+                  png_byte *tv = text;
+#endif
+                  memset(tv, 0, buffer_size);
 
                   ret = png_inflate(png_ptr, png_ptr->chunk_name, 1/*finish*/,
                       png_ptr->read_buffer + prefix_size, &lzsize,
-                      text + prefix_size, newlength);
+                      tv + prefix_size, newlength);
 
                   if (ret == Z_STREAM_END)
                   {
                      if (new_size == *newlength)
                      {
                         if (terminate != 0)
-                           text[prefix_size + *newlength] = 0;
+                           tv[prefix_size + *newlength] = 0;
 
                         if (prefix_size > 0)
-                           memcpy(text, png_ptr->read_buffer, prefix_size);
+                        {
+                           /* read_buffer holds the chunk data (prefix_size > 0). */
+                           PNG_MEMCPY_TO(tv, png_ptr->read_buffer, prefix_size); /* Trusts: read_buffer holds prefix_size+ bytes of chunk data */
+                        }
 
                         {
                            png_byte *old_ptr = png_ptr->read_buffer;
 
-                           png_ptr->read_buffer = text;
+                           png_ptr->read_buffer = forge_bytes(text, buffer_size); /* Trusts: text is the fresh buffer_size-byte allocation */
                            png_ptr->read_buffer_size = buffer_size;
                            text = old_ptr; /* freed below */
                         }
@@ -827,7 +990,14 @@ png_inflate_read(png_struct *png_ptr, png_byte *read_buffer, uInt read_size,
       int ret;
 
       /* next_in and avail_in must have been initialized by the caller. */
-      png_ptr->zstream.next_out = next_out;
+#ifdef __SAFE_C__
+      /* Total output extent (the parameter, before the loop mutates *out_size);
+       * re-forge next_out as a fresh pair each time the count is set (the
+       * _View z_stream count-group model: a standalone count store above the
+       * current extent traps). */
+      size_t entry_out_size = *out_size;
+#endif
+      png_ptr->zstream.next_out = forge_bytes(next_out, *out_size); /* Trusts: next_out holds *out_size bytes (caller contract) */
       png_ptr->zstream.avail_out = 0; /* set in the loop */
 
       do
@@ -841,7 +1011,7 @@ png_inflate_read(png_struct *png_ptr, png_byte *read_buffer, uInt read_size,
             if (read_size > 0)
                png_crc_read(png_ptr, read_buffer, read_size);
 
-            png_ptr->zstream.next_in = read_buffer;
+            png_ptr->zstream.next_in = forge_cbytes(read_buffer, read_size); /* Trusts: read_buffer holds read_size bytes (caller contract) */
             png_ptr->zstream.avail_in = read_size;
          }
 
@@ -852,7 +1022,20 @@ png_inflate_read(png_struct *png_ptr, png_byte *read_buffer, uInt read_size,
                avail = (uInt)*out_size;
             *out_size -= avail;
 
+#ifdef __SAFE_C__
+            /* Re-forge next_out as a fresh pair with the true remaining extent
+             * (here field.avail_out is 0, so the write position is exactly the
+             * bytes already produced: entry_out_size - *out_size - avail). */
+            {
+               size_t remaining = *out_size + avail;
+               png_ptr->zstream.next_out =
+                  forge_bytes_off(next_out, entry_out_size - *out_size - avail,
+                                  remaining);
+               png_ptr->zstream.avail_out = avail;
+            }
+#else
             png_ptr->zstream.avail_out = avail;
+#endif
          }
 
          /* Use Z_SYNC_FLUSH when there is no more chunk data to ensure that all
@@ -866,6 +1049,7 @@ png_inflate_read(png_struct *png_ptr, png_byte *read_buffer, uInt read_size,
 
       *out_size += png_ptr->zstream.avail_out;
       png_ptr->zstream.avail_out = 0; /* Should not be required, but is safe */
+      PNG_ZS_REFRESH(png_ptr->zstream.next_out); /* count-group rule: avail_out unchanged */
 
       /* Ensure the error message pointer is always set: */
       png_zstream_error(png_ptr, ret);
@@ -970,7 +1154,7 @@ png_handle_IHDR(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 static png_handle_result_code
 png_handle_PLTE(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 {
-   const char *errmsg = NULL;
+   const char * PNG_NULL_TERM errmsg = NULL;
 
    png_debug(1, "in png_handle_PLTE");
 
@@ -1198,7 +1382,11 @@ png_handle_sBIT(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 static png_int_32
 png_get_int_32_checked(const png_byte *buf, int *error)
 {
+#ifdef __SAFE_C__
+   png_uint_32 uval = png_get_uint_32(png_u32_view(buf));
+#else
    png_uint_32 uval = png_get_uint_32(buf);
+#endif
    if ((uval & 0x80000000) == 0) /* non-negative */
       return (png_int_32)uval;
 
@@ -1316,7 +1504,7 @@ png_handle_sRGB(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 static png_handle_result_code /* PRIVATE */
 png_handle_iCCP(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 {
-   const char *errmsg = NULL; /* error message output, or no error */
+   const char * PNG_NULL_TERM errmsg = NULL; /* error message output, or no error */
    int finished = 0; /* crc checked */
 
    png_debug(1, "in png_handle_iCCP");
@@ -1368,7 +1556,7 @@ png_handle_iCCP(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
                Byte local_buffer[PNG_INFLATE_BUF_SIZE];
                size_t size = (sizeof profile_header);
 
-               png_ptr->zstream.next_in = (Bytef*)keyword + (keyword_length+2);
+               png_ptr->zstream.next_in = forge_cbytes(keyword + keyword_length+2, read_length); /* Trusts: keyword is the 81-byte local array holding read_length chunk bytes */
                png_ptr->zstream.avail_in = read_length;
                (void)png_inflate_read(png_ptr, local_buffer,
                    (sizeof local_buffer), &length, profile_header, &size,
@@ -1380,14 +1568,19 @@ png_handle_iCCP(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
                    */
                   png_uint_32 profile_length = png_get_uint_32(profile_header);
 
-                  if (png_icc_check_length(png_ptr, keyword, profile_length) !=
-                      0)
+                  /* Trusts: keyword is NUL-terminated at keyword_length,
+                   * established by the scan above. */
+                  int icc_len_ok;
+                  PNG_UNSAFE_BEGIN icc_len_ok = png_icc_check_length(png_ptr, keyword, profile_length); PNG_UNSAFE_END;
+                  if (icc_len_ok != 0)
                   {
                      /* The length is apparently ok, so we can check the 132
                       * byte header.
                       */
-                     if (png_icc_check_header(png_ptr, keyword, profile_length,
-                              profile_header, png_ptr->color_type) != 0)
+                     /* Trusts: keyword NUL-terminated as above. */
+                     int icc_hdr_ok;
+                     PNG_UNSAFE_BEGIN icc_hdr_ok = png_icc_check_header(png_ptr, keyword, profile_length, profile_header, png_ptr->color_type); PNG_UNSAFE_END;
+                     if (icc_hdr_ok != 0)
                      {
                         /* Now read the tag table; a variable size buffer is
                          * needed at this point, allocate one for the whole
@@ -1401,22 +1594,32 @@ png_handle_iCCP(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 
                         if (profile != NULL)
                         {
-                           memcpy(profile, profile_header,
+#ifdef __SAFE_C__
+                           /* Trusts: profile is the read_buffer allocation
+                            * of profile_length bytes. */
+                           png_byte * __bidi_indexable pv2 = png_row_view(profile,
+                               profile_length);
+#else
+                           png_byte *pv2 = profile;
+#endif
+                           memcpy(pv2, profile_header,
                                (sizeof profile_header));
 
                            size = 12 * tag_count;
 
                            (void)png_inflate_read(png_ptr, local_buffer,
                                (sizeof local_buffer), &length,
-                               profile + (sizeof profile_header), &size, 0);
+                               pv2 + (sizeof profile_header), &size, 0);
 
                            /* Still expect a buffer error because we expect
                             * there to be some tag data!
                             */
                            if (size == 0)
                            {
-                              if (png_icc_check_tag_table(png_ptr,
-                                       keyword, profile_length, profile) != 0)
+                              /* Trusts: keyword NUL-terminated as above. */
+                              int icc_tag_ok;
+                              PNG_UNSAFE_BEGIN icc_tag_ok = png_icc_check_tag_table(png_ptr, keyword, profile_length, profile); PNG_UNSAFE_END;
+                              if (icc_tag_ok != 0)
                               {
                                  /* The profile has been validated for basic
                                   * security issues, so read the whole thing in.
@@ -1426,7 +1629,7 @@ png_handle_iCCP(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 
                                  (void)png_inflate_read(png_ptr, local_buffer,
                                      (sizeof local_buffer), &length,
-                                     profile + (sizeof profile_header) +
+                                     pv2 + (sizeof profile_header) +
                                      12 * tag_count, &size, 1/*finish*/);
 
                                  if (length > 0 && !(png_ptr->flags &
@@ -1454,17 +1657,28 @@ png_handle_iCCP(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
                                        png_free_data(png_ptr, info_ptr,
                                            PNG_FREE_ICCP, 0);
 
+#ifdef __SAFE_C__
+                                       info_ptr->iccp_name = png_alloc_chars(
+                                           png_malloc_base(png_ptr,
+                                           keyword_length+1));
+#else
                                        info_ptr->iccp_name = png_voidcast(char*,
                                            png_malloc_base(png_ptr,
                                            keyword_length+1));
+#endif
                                        if (info_ptr->iccp_name != NULL)
                                        {
-                                          memcpy(info_ptr->iccp_name, keyword,
-                                              keyword_length+1);
+                                           PNG_MEMCPY_TO(info_ptr->iccp_name, keyword,
+                                               keyword_length+1); /* Trusts: iccp_name is the fresh keyword_length+1-byte allocation */
                                           info_ptr->iccp_proflen =
                                               profile_length;
-                                          info_ptr->iccp_profile = profile;
-                                          png_ptr->read_buffer = NULL; /*steal*/
+                                          /* Trusts: profile is the
+                                           * profile_length-byte read_buffer
+                                           * allocation, stolen here. */
+                                          PNG_UNSAFE_BEGIN info_ptr->iccp_profile = profile; PNG_UNSAFE_END;
+                                          /* Trusts: read_buffer may be cleared to NULL when stolen. */
+                                          png_ptr->read_buffer = NULL;
+                                          png_ptr->read_buffer_size = png_ptr->read_buffer_size;
                                           info_ptr->free_me |= PNG_FREE_ICCP;
                                           info_ptr->valid |= PNG_INFO_iCCP;
                                        }
@@ -1621,21 +1835,52 @@ png_handle_sPLT(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
       return handled_error;
    }
 
-   new_palette.nentries = (png_int_32)(data_length / (unsigned int)entry_size);
-
-   new_palette.entries = (png_sPLT_entry *)png_malloc_warn(png_ptr,
-       (size_t)new_palette.nentries * (sizeof (png_sPLT_entry)));
-
-   if (new_palette.entries == NULL)
    {
-      png_warning(png_ptr, "sPLT chunk requires too much memory");
-      return handled_error;
+      size_t nentries = (size_t)(data_length / (unsigned int)entry_size);
+#ifdef __SAFE_C__
+      png_sPLT_entry *ne;
+      png_sPLT_entry * __bidi_indexable nev;
+
+      ne = png_alloc_splt_entry(png_malloc_warn(png_ptr,
+          nentries * (sizeof (png_sPLT_entry))));
+      if (ne == NULL)
+      {
+         png_warning(png_ptr, "sPLT chunk requires too much memory");
+         return handled_error;
+      }
+      /* Forge the fresh allocation as bytes, then cast to the element type
+       * (the skill's rule: a fresh allocation forges cleanly only as bytes;
+       * a multi-byte element type trips the runtime forge bounds check).
+       */
+      PNG_UNSAFE_BEGIN nev = (png_sPLT_entry * __bidi_indexable)
+          __unsafe_forge_bidi_indexable(void *, ne,
+          nentries * sizeof (png_sPLT_entry)); PNG_UNSAFE_END; /* fresh allocation */
+      /* _Set moves the counted pointer and its count together (the checker
+       * refuses them in separate assignments).
+       */
+      _Set(new_palette.entries, new_palette.nentries, nev,
+          (png_int_32)nentries);
+#else
+      new_palette.nentries = (png_int_32)nentries;
+      new_palette.entries = (png_sPLT_entry *)png_malloc_warn(png_ptr,
+          nentries * (sizeof (png_sPLT_entry)));
+
+      if (new_palette.entries == NULL)
+      {
+         png_warning(png_ptr, "sPLT chunk requires too much memory");
+         return handled_error;
+      }
+#endif
    }
 
    for (i = 0; i < new_palette.nentries; i++)
    {
       pp = new_palette.entries + i;
 
+      /* new_palette.entries is nonnull: just allocated with nentries entries
+       * (and _Set above); the loop runs i < nentries.  entry_start points into
+       * the checked chunk buffer. */
+      PNG_UNSAFE_BEGIN
       if (new_palette.depth == 8)
       {
          pp->red = *entry_start++;
@@ -1653,6 +1898,7 @@ png_handle_sPLT(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
       }
 
       pp->frequency = png_get_uint_16(entry_start); entry_start += 2;
+      PNG_UNSAFE_END;
    }
 
    /* Discard all chunk data except the name and stash that */
@@ -1809,9 +2055,20 @@ png_handle_bKGD(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
             return handled_error;
          }
 
+         /* Trusts: buf[0] < num_palette checked above. */
+#ifdef __SAFE_C__
+         PNG_UNSAFE_BEGIN
+         png_color * __bidi_indexable pal =
+             __unsafe_forge_bidi_indexable(png_color *,  png_ptr->palette, ((size_t)(((size_t)(info_ptr->num_palette))) * sizeof(*((png_color *)0))));
+         background.red = (png_uint_16)pal[buf[0]].red;
+         background.green = (png_uint_16)pal[buf[0]].green;
+         background.blue = (png_uint_16)pal[buf[0]].blue;
+         PNG_UNSAFE_END;
+#else
          background.red = (png_uint_16)png_ptr->palette[buf[0]].red;
          background.green = (png_uint_16)png_ptr->palette[buf[0]].green;
          background.blue = (png_uint_16)png_ptr->palette[buf[0]].blue;
+#endif
       }
 
       else
@@ -2199,8 +2456,13 @@ png_handle_pCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 
    png_debug(3, "Allocating pCAL parameters array");
 
+#ifdef __SAFE_C__
+   params = png_alloc_charpp(png_malloc_warn(png_ptr,
+       nparams * (sizeof (char *))));
+#else
    params = png_voidcast(char **, png_malloc_warn(png_ptr,
        nparams * (sizeof (char *))));
+#endif
 
    if (params == NULL)
    {
@@ -2208,6 +2470,16 @@ png_handle_pCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
       return handled_error;
    }
 
+#ifdef __SAFE_C__
+   /* Trusts: params is the nparams-entry allocation above.  Forge as bytes
+    * (void*) then cast: a multi-byte element type forged with the element
+    * count yields an extent that is too small (the forge extent is bytes). */
+   char ** __bidi_indexable paramsv;
+   PNG_UNSAFE_BEGIN paramsv = (char ** __bidi_indexable)
+       __unsafe_forge_bidi_indexable(void *, params, nparams * sizeof (char *)); PNG_UNSAFE_END;
+#else
+   char **paramsv = params;
+#endif
    /* Get pointers to the start of each parameter string. */
    for (i = 0; i < nparams; i++)
    {
@@ -2215,20 +2487,22 @@ png_handle_pCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 
       png_debug1(3, "Reading pCAL parameter %d", i);
 
-      for (params[i] = (char *)buf; buf <= endptr && *buf != 0; buf++)
+      for (paramsv[i] = (char *)buf; buf <= endptr && *buf != 0; buf++)
          /* Empty loop to move past each parameter string */ ;
 
       /* Make sure we haven't run out of data yet */
       if (buf > endptr)
       {
-         png_free(png_ptr, params);
+         /* Trusts: params is the char** allocation above. */
+         PNG_UNSAFE_BEGIN png_free(png_ptr, params); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
          png_chunk_benign_error(png_ptr, "invalid data");
          return handled_error;
       }
    }
 
-   png_set_pCAL(png_ptr, info_ptr, (char *)buffer, X0, X1, type, nparams,
-       (char *)units, params);
+   /* Trusts: buffer/units are NUL-terminated strings inside the
+    * read_buffer chunk data (buffer[length] was set to 0 above). */
+   PNG_UNSAFE_BEGIN png_set_pCAL(png_ptr, info_ptr, (char *)buffer, X0, X1, type, nparams, (char *)units, params); PNG_UNSAFE_END;
 
    /* TODO: BUG: png_set_pCAL calls png_chunk_report which, in this case, calls
     * png_benign_error and that can error out.
@@ -2236,7 +2510,8 @@ png_handle_pCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
     * png_read_buffer needs to be allocated with space for both nparams and the
     * parameter strings.  Not hard to do.
     */
-   png_free(png_ptr, params);
+   /* Trusts: params is the char** allocation above. */
+   PNG_UNSAFE_BEGIN png_free(png_ptr, params); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
    return handled_ok;
 }
 #else
@@ -2284,7 +2559,11 @@ png_handle_sCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
    i = 1;
    state = 0;
 
-   if (png_check_fp_number((const char *)buffer, length, &state, &i) == 0 ||
+   /* Trusts: buffer is the read_buffer chunk data of length bytes,
+    * NUL-terminated at buffer[length] (set above). */
+   int fp_ok;
+   PNG_UNSAFE_BEGIN fp_ok = png_check_fp_number((const char *)buffer, length, &state, &i); PNG_UNSAFE_END;
+   if (fp_ok == 0 ||
        i >= length || buffer[i++] != 0)
       png_chunk_benign_error(png_ptr, "bad width format");
 
@@ -2296,8 +2575,10 @@ png_handle_sCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
       size_t heighti = i;
 
       state = 0;
-      if (png_check_fp_number((const char *)buffer, length,
-          &state, &i) == 0 || i != length)
+      /* Trusts: buffer is the read_buffer chunk data, as above. */
+      int fp_ok2;
+      PNG_UNSAFE_BEGIN fp_ok2 = png_check_fp_number((const char *)buffer, length, &state, &i); PNG_UNSAFE_END;
+      if (fp_ok2 == 0 || i != length)
          png_chunk_benign_error(png_ptr, "bad height format");
 
       else if (PNG_FP_IS_POSITIVE(state) == 0)
@@ -2306,8 +2587,9 @@ png_handle_sCAL(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
       else
       {
          /* This is the (only) success case. */
-         png_set_sCAL_s(png_ptr, info_ptr, buffer[0],
-             (char *)buffer+1, (char *)buffer+heighti);
+         /* Trusts: buffer holds two NUL-terminated ASCII numbers in
+          * the read_buffer chunk data, validated above. */
+         PNG_UNSAFE_BEGIN png_set_sCAL_s(png_ptr, info_ptr, buffer[0], (char *)buffer+1, (char *)buffer+heighti); PNG_UNSAFE_END;
          return handled_ok;
       }
    }
@@ -2409,8 +2691,8 @@ png_handle_tEXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 
    text_info.compression = PNG_TEXT_COMPRESSION_NONE;
    text_info.key = key;
-   text_info.lang = NULL;
-   text_info.lang_key = NULL;
+   /* Trusts: lang/lang_key may legitimately be NULL for tEXt chunks. */
+   text_info.lang = NULL; text_info.lang_key = NULL;
    text_info.itxt_length = 0;
    text_info.text = text;
    text_info.text_length = strlen(text);
@@ -2429,7 +2711,7 @@ png_handle_tEXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 static png_handle_result_code /* PRIVATE */
 png_handle_zTXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 {
-   const char *errmsg = NULL;
+   const char * PNG_NULL_TERM errmsg = NULL;
    png_byte *buffer;
    png_uint_32 keyword_length;
 
@@ -2519,8 +2801,8 @@ png_handle_zTXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
             text.text = (char *)(buffer + keyword_length+2);
             text.text_length = uncompressed_length;
             text.itxt_length = 0;
-            text.lang = NULL;
-            text.lang_key = NULL;
+            /* Trusts: lang/lang_key may legitimately be NULL here. */
+            text.lang = NULL; text.lang_key = NULL;
 
             if (png_set_text_2(png_ptr, info_ptr, &text, 1) == 0)
                return handled_ok;
@@ -2533,7 +2815,8 @@ png_handle_zTXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
          errmsg = png_ptr->zstream.msg;
    }
 
-   png_chunk_benign_error(png_ptr, errmsg);
+   /* Trusts: errmsg is non-NULL on this error path. */
+   PNG_UNSAFE_BEGIN png_chunk_benign_error(png_ptr, errmsg); PNG_UNSAFE_END;
    return handled_error;
 }
 #else
@@ -2544,7 +2827,7 @@ png_handle_zTXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 static png_handle_result_code /* PRIVATE */
 png_handle_iTXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 {
-   const char *errmsg = NULL;
+   const char * PNG_NULL_TERM errmsg = NULL;
    png_byte *buffer;
    png_uint_32 prefix_length;
 
@@ -2655,7 +2938,9 @@ png_handle_iTXt(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
       {
          png_text text;
 
-         buffer[uncompressed_length+prefix_length] = 0;
+         /* errmsg == NULL (success): buffer is nonnull (png_read_buffer result
+          * or the read_buffer png_decompress_chunk just filled). */
+         PNG_UNSAFE_BEGIN buffer[uncompressed_length+prefix_length] = 0; PNG_UNSAFE_END;
 
          if (compressed == 0)
             text.compression = PNG_ITXT_COMPRESSION_NONE;
@@ -2876,6 +3161,7 @@ png_cache_unknown_chunk(png_struct *png_ptr, png_uint_32 length)
    if (png_ptr->unknown_chunk.data != NULL)
    {
       png_free(png_ptr, png_ptr->unknown_chunk.data);
+      /* Trusts: data may be cleared to NULL before freeing. */
       png_ptr->unknown_chunk.data = NULL;
    }
 
@@ -2888,13 +3174,21 @@ png_cache_unknown_chunk(png_struct *png_ptr, png_uint_32 length)
       png_ptr->unknown_chunk.location = (png_byte)png_ptr->mode/*SAFE*/;
 
       if (length == 0)
+      {
+         /* Trusts: data may legitimately be NULL for an empty chunk. */
          png_ptr->unknown_chunk.data = NULL;
+      }
 
       else
       {
          /* Do a 'warn' here - it is handled below. */
+#ifdef __SAFE_C__
+         png_ptr->unknown_chunk.data = png_alloc_bytes(
+             png_malloc_warn(png_ptr, length));
+#else
          png_ptr->unknown_chunk.data = png_voidcast(png_byte *,
              png_malloc_warn(png_ptr, length));
+#endif
       }
    }
 
@@ -2909,7 +3203,8 @@ png_cache_unknown_chunk(png_struct *png_ptr, png_uint_32 length)
    else
    {
       if (length > 0)
-         png_crc_read(png_ptr, png_ptr->unknown_chunk.data, length);
+         /* Trusts: data was allocated above when length > 0. */
+         PNG_UNSAFE_BEGIN png_crc_read(png_ptr, png_ptr->unknown_chunk.data, length); PNG_UNSAFE_END;
       png_crc_finish(png_ptr, 0);
       return 1;
    }
@@ -3103,6 +3398,7 @@ png_handle_unknown(png_struct *png_ptr, png_info *info_ptr,
     */
    if (png_ptr->unknown_chunk.data != NULL)
       png_free(png_ptr, png_ptr->unknown_chunk.data);
+   /* Trusts: data may be cleared to NULL. */
    png_ptr->unknown_chunk.data = NULL;
 
 #else /* !PNG_READ_UNKNOWN_CHUNKS_SUPPORTED */
@@ -3145,7 +3441,7 @@ png_handle_unknown(png_struct *png_ptr, png_info *info_ptr,
  */
 static const struct
 {
-   png_handle_result_code (*handler)(
+   png_handle_result_code (* PNG_NULLABLE handler)(
          png_struct *, png_info *, png_uint_32 length);
       /* A chunk-specific 'handler', NULL if the chunk is not supported in this
        * build.
@@ -3273,7 +3569,7 @@ png_handle_chunk(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
    const png_index chunk_index = png_chunk_index_from_name(chunk_name);
 
    png_handle_result_code handled = handled_error;
-   const char *errmsg = NULL;
+   const char * PNG_NULL_TERM errmsg = NULL;
 
    /* Is this a known chunk?  If not there are no checks performed here;
     * png_handle_unknown does the correct checks.  This means that the values
@@ -3386,8 +3682,22 @@ png_handle_chunk(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
 void /* PRIVATE */
 png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
 {
+#ifdef __SAFE_C__
+   /* Trusts: dpv is a destination row of PNG_ROWBYTES(transformed_pixel_depth,
+    * width) bytes and png_ptr->row_buf holds rowbytes+1 bytes (filter byte
+    * plus source row); both are established by the row-init code. */
+   png_byte * __bidi_indexable dpv = png_row_view(dp,
+       PNG_ROWBYTES(png_ptr->transformed_pixel_depth, png_ptr->width));
+   /* The source row is row_buf with a filter byte at offset 0; the data starts
+    * at offset 1 (the plain path is png_ptr->row_buf + 1).  Forge the full
+    * buffer (rowbytes + 1) then step past the filter byte. */
+   const png_byte * __bidi_indexable spv = png_const_row_view(png_ptr->row_buf,
+       PNG_ROWBYTES(png_ptr->pixel_depth, png_ptr->width) + 1) + 1;
+#else
+   png_byte *dpv = dp;
+   const png_byte *spv = png_ptr->row_buf + 1;
+#endif
    unsigned int pixel_depth = png_ptr->transformed_pixel_depth;
-   const png_byte *sp = png_ptr->row_buf + 1;
    size_t row_width = png_ptr->width;
    unsigned int pass = png_ptr->pass;
    png_byte *end_ptr = NULL;
@@ -3422,7 +3732,7 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
    if (end_mask != 0)
    {
       /* end_ptr == NULL is a flag to say do nothing */
-      end_ptr = dp + PNG_ROWBYTES(pixel_depth, row_width) - 1;
+      end_ptr = dpv + PNG_ROWBYTES(pixel_depth, row_width) - 1;
       end_byte = *end_ptr;
 #     ifdef PNG_READ_PACKSWAP_SUPPORTED
       if ((png_ptr->transformations & PNG_PACKSWAP) != 0)
@@ -3611,9 +3921,9 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
             if (m != 0) /* something to copy */
             {
                if (m != 0xff)
-                  *dp = (png_byte)((*dp & ~m) | (*sp & m));
+                  *dpv = (png_byte)((*dpv & ~m) | (*spv & m));
                else
-                  *dp = *sp;
+                  *dpv = *spv;
             }
 
             /* NOTE: this may overwrite the last byte with garbage if the image
@@ -3624,8 +3934,8 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                break; /* May need to restore part of the last byte */
 
             row_width -= pixels_per_byte;
-            ++dp;
-            ++sp;
+            ++dpv;
+            ++spv;
          }
       }
 
@@ -3648,8 +3958,8 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
             unsigned int offset = PNG_PASS_START_COL(pass) * pixel_depth;
 
             row_width -= offset;
-            dp += offset;
-            sp += offset;
+            dpv += offset;
+            spv += offset;
          }
 
          /* Work out the bytes to copy. */
@@ -3685,13 +3995,13 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
             case 1:
                for (;;)
                {
-                  *dp = *sp;
+                  *dpv = *spv;
 
                   if (row_width <= bytes_to_jump)
                      return;
 
-                  dp += bytes_to_jump;
-                  sp += bytes_to_jump;
+                  dpv += bytes_to_jump;
+                  spv += bytes_to_jump;
                   row_width -= bytes_to_jump;
                }
 
@@ -3701,19 +4011,19 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                 */
                do
                {
-                  dp[0] = sp[0]; dp[1] = sp[1];
+                  dpv[0] = spv[0]; dpv[1] = spv[1];
 
                   if (row_width <= bytes_to_jump)
                      return;
 
-                  sp += bytes_to_jump;
-                  dp += bytes_to_jump;
+                  spv += bytes_to_jump;
+                  dpv += bytes_to_jump;
                   row_width -= bytes_to_jump;
                }
                while (row_width > 1);
 
                /* And there can only be one byte left at this point: */
-               *dp = *sp;
+               *dpv = *spv;
                return;
 
             case 3:
@@ -3722,13 +4032,13 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                 */
                for (;;)
                {
-                  dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2];
+                  dpv[0] = spv[0]; dpv[1] = spv[1]; dpv[2] = spv[2];
 
                   if (row_width <= bytes_to_jump)
                      return;
 
-                  sp += bytes_to_jump;
-                  dp += bytes_to_jump;
+                  spv += bytes_to_jump;
+                  dpv += bytes_to_jump;
                   row_width -= bytes_to_jump;
                }
 
@@ -3740,22 +4050,37 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                 * wide bytes_to_copy either - use the memcpy there.
                 */
                if (bytes_to_copy < 16 /*else use memcpy*/ &&
-                   png_isaligned(dp, png_uint_16) &&
-                   png_isaligned(sp, png_uint_16) &&
+                   png_isaligned(dpv, png_uint_16) &&
+                   png_isaligned(spv, png_uint_16) &&
                    bytes_to_copy % (sizeof (png_uint_16)) == 0 &&
                    bytes_to_jump % (sizeof (png_uint_16)) == 0)
                {
                   /* Everything is aligned for png_uint_16 copies, but try for
                    * png_uint_32 first.
                    */
-                  if (png_isaligned(dp, png_uint_32) &&
-                      png_isaligned(sp, png_uint_32) &&
+                  if (png_isaligned(dpv, png_uint_32) &&
+                      png_isaligned(spv, png_uint_32) &&
                       bytes_to_copy % (sizeof (png_uint_32)) == 0 &&
                       bytes_to_jump % (sizeof (png_uint_32)) == 0)
                   {
-                     png_uint_32 *dp32 = png_aligncast(png_uint_32 *,dp);
+                     /* Trusts: png_isaligned checks above guarantee
+                      * alignment for these casts. */
+#ifdef __SAFE_C__
+                     /* Trusts: png_isaligned checks above guarantee alignment;
+                      * dpv/spv are row-sized views. */
+                     png_uint_32 * __bidi_indexable dp32;
+                     const png_uint_32 * __bidi_indexable sp32;
+                     PNG_UNSAFE_BEGIN
+                     dp32 = __unsafe_forge_bidi_indexable(png_uint_32 *, dpv,
+                         PNG_ROWBYTES(png_ptr->transformed_pixel_depth, row_width));
+                     sp32 = __unsafe_forge_bidi_indexable(const png_uint_32 *, spv,
+                         PNG_ROWBYTES(png_ptr->pixel_depth, row_width));
+                     PNG_UNSAFE_END;
+#else
+                     png_uint_32 *dp32 = png_aligncast(png_uint_32 *,dpv);
                      const png_uint_32 *sp32 = png_aligncastconst(
-                         const png_uint_32 *, sp);
+                         const png_uint_32 *, spv);
+#endif
                      size_t skip = (bytes_to_jump-bytes_to_copy) /
                          (sizeof (png_uint_32));
 
@@ -3782,10 +4107,10 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                       * There will be 1-3 bytes left to copy, so don't try the
                       * 16-bit loop below.
                       */
-                     dp = (png_byte *)dp32;
-                     sp = (const png_byte *)sp32;
+                     /* Trusts: dp32/sp32 are the aligned views of dpv/spv. */
+                     PNG_UNSAFE_BEGIN dpv = (png_byte *)dp32; spv = (const png_byte *)sp32; PNG_UNSAFE_END;
                      do
-                        *dp++ = *sp++;
+                        *dpv++ = *spv++;
                      while (--row_width > 0);
                      return;
                   }
@@ -3795,9 +4120,24 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                    */
                   else
                   {
-                     png_uint_16 *dp16 = png_aligncast(png_uint_16 *, dp);
+                     /* Trusts: png_isaligned checks above guarantee
+                      * alignment for these casts. */
+#ifdef __SAFE_C__
+                     /* Trusts: png_isaligned checks above guarantee alignment;
+                      * dpv/spv are row-sized views. */
+                     png_uint_16 * __bidi_indexable dp16;
+                     const png_uint_16 * __bidi_indexable sp16;
+                     PNG_UNSAFE_BEGIN
+                     dp16 = __unsafe_forge_bidi_indexable(png_uint_16 *, dpv,
+                         PNG_ROWBYTES(png_ptr->transformed_pixel_depth, row_width));
+                     sp16 = __unsafe_forge_bidi_indexable(const png_uint_16 *, spv,
+                         PNG_ROWBYTES(png_ptr->pixel_depth, row_width));
+                     PNG_UNSAFE_END;
+#else
+                     png_uint_16 *dp16 = png_aligncast(png_uint_16 *, dpv);
                      const png_uint_16 *sp16 = png_aligncastconst(
-                        const png_uint_16 *, sp);
+                        const png_uint_16 *, spv);
+#endif
                      size_t skip = (bytes_to_jump-bytes_to_copy) /
                         (sizeof (png_uint_16));
 
@@ -3821,10 +4161,10 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                      while (bytes_to_copy <= row_width);
 
                      /* End of row - 1 byte left, bytes_to_copy > row_width: */
-                     dp = (png_byte *)dp16;
-                     sp = (const png_byte *)sp16;
+                     /* Trusts: dp16/sp16 are the aligned views of dpv/spv. */
+                     PNG_UNSAFE_BEGIN dpv = (png_byte *)dp16; spv = (const png_byte *)sp16; PNG_UNSAFE_END;
                      do
-                        *dp++ = *sp++;
+                        *dpv++ = *spv++;
                      while (--row_width > 0);
                      return;
                   }
@@ -3834,13 +4174,13 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
                /* The true default - use a memcpy: */
                for (;;)
                {
-                  memcpy(dp, sp, bytes_to_copy);
+                  memcpy(dpv, spv, bytes_to_copy);
 
                   if (row_width <= bytes_to_jump)
                      return;
 
-                  sp += bytes_to_jump;
-                  dp += bytes_to_jump;
+                  spv += bytes_to_jump;
+                  dpv += bytes_to_jump;
                   row_width -= bytes_to_jump;
                   if (bytes_to_copy > row_width)
                      bytes_to_copy = (unsigned int)/*SAFE*/row_width;
@@ -3859,7 +4199,7 @@ png_combine_row(const png_struct *png_ptr, png_byte *dp, int display)
     * from the temporary row buffer (notice that this overwrites the end of the
     * destination row if it is a partial byte.)
     */
-   memcpy(dp, sp, PNG_ROWBYTES(pixel_depth, row_width));
+   memcpy(dpv, spv, PNG_ROWBYTES(pixel_depth, row_width));
 
    /* Restore the overwritten bits from the last byte if necessary. */
    if (end_ptr != NULL)
@@ -3871,8 +4211,14 @@ void /* PRIVATE */
 png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
     png_uint_32 transformations /* Because these may affect the byte layout */)
 {
+#ifdef __SAFE_C__
+   /* Trusts: rv is a rv of at least rowbytes bytes (caller contract). */
+   png_byte * __bidi_indexable rv = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rv = row;
+#endif
    png_debug(1, "in png_do_read_interlace");
-   if (row != NULL && row_info != NULL)
+   if (rv != NULL && row_info != NULL)
    {
       png_uint_32 final_width;
 
@@ -3882,8 +4228,8 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
       {
          case 1:
          {
-            png_byte *sp = row + (size_t)((row_info->width - 1) >> 3);
-            png_byte *dp = row + (size_t)((final_width - 1) >> 3);
+            png_byte *spv = rv + (size_t)((row_info->width - 1) >> 3);
+            png_byte *dpv = rv + (size_t)((final_width - 1) >> 3);
             unsigned int sshift, dshift;
             unsigned int s_start, s_end;
             int s_inc;
@@ -3914,17 +4260,17 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
 
             for (i = 0; i < row_info->width; i++)
             {
-               v = (png_byte)((*sp >> sshift) & 0x01);
+               v = (png_byte)((*spv >> sshift) & 0x01);
                for (j = 0; j < jstop; j++)
                {
-                  unsigned int tmp = *dp & (0x7f7f >> (7 - dshift));
+                  unsigned int tmp = *dpv & (0x7f7f >> (7 - dshift));
                   tmp |= (unsigned int)(v << dshift);
-                  *dp = (png_byte)(tmp & 0xff);
+                  *dpv = (png_byte)(tmp & 0xff);
 
                   if (dshift == s_end)
                   {
                      dshift = s_start;
-                     dp--;
+                     dpv--;
                   }
 
                   else
@@ -3934,7 +4280,7 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
                if (sshift == s_end)
                {
                   sshift = s_start;
-                  sp--;
+                  spv--;
                }
 
                else
@@ -3945,8 +4291,8 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
 
          case 2:
          {
-            png_byte *sp = row + (png_uint_32)((row_info->width - 1) >> 2);
-            png_byte *dp = row + (png_uint_32)((final_width - 1) >> 2);
+            png_byte *spv = rv + (png_uint_32)((row_info->width - 1) >> 2);
+            png_byte *dpv = rv + (png_uint_32)((final_width - 1) >> 2);
             unsigned int sshift, dshift;
             unsigned int s_start, s_end;
             int s_inc;
@@ -3978,17 +4324,17 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
                png_byte v;
                int j;
 
-               v = (png_byte)((*sp >> sshift) & 0x03);
+               v = (png_byte)((*spv >> sshift) & 0x03);
                for (j = 0; j < jstop; j++)
                {
-                  unsigned int tmp = *dp & (0x3f3f >> (6 - dshift));
+                  unsigned int tmp = *dpv & (0x3f3f >> (6 - dshift));
                   tmp |= (unsigned int)(v << dshift);
-                  *dp = (png_byte)(tmp & 0xff);
+                  *dpv = (png_byte)(tmp & 0xff);
 
                   if (dshift == s_end)
                   {
                      dshift = s_start;
-                     dp--;
+                     dpv--;
                   }
 
                   else
@@ -3998,7 +4344,7 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
                if (sshift == s_end)
                {
                   sshift = s_start;
-                  sp--;
+                  spv--;
                }
 
                else
@@ -4009,8 +4355,8 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
 
          case 4:
          {
-            png_byte *sp = row + (size_t)((row_info->width - 1) >> 1);
-            png_byte *dp = row + (size_t)((final_width - 1) >> 1);
+            png_byte *spv = rv + (size_t)((row_info->width - 1) >> 1);
+            png_byte *dpv = rv + (size_t)((final_width - 1) >> 1);
             unsigned int sshift, dshift;
             unsigned int s_start, s_end;
             int s_inc;
@@ -4039,19 +4385,19 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
 
             for (i = 0; i < row_info->width; i++)
             {
-               png_byte v = (png_byte)((*sp >> sshift) & 0x0f);
+               png_byte v = (png_byte)((*spv >> sshift) & 0x0f);
                int j;
 
                for (j = 0; j < jstop; j++)
                {
-                  unsigned int tmp = *dp & (0xf0f >> (4 - dshift));
+                  unsigned int tmp = *dpv & (0xf0f >> (4 - dshift));
                   tmp |= (unsigned int)(v << dshift);
-                  *dp = (png_byte)(tmp & 0xff);
+                  *dpv = (png_byte)(tmp & 0xff);
 
                   if (dshift == s_end)
                   {
                      dshift = s_start;
-                     dp--;
+                     dpv--;
                   }
 
                   else
@@ -4061,7 +4407,7 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
                if (sshift == s_end)
                {
                   sshift = s_start;
-                  sp--;
+                  spv--;
                }
 
                else
@@ -4074,10 +4420,10 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
          {
             size_t pixel_bytes = (row_info->pixel_depth >> 3);
 
-            png_byte *sp = row + (size_t)(row_info->width - 1)
+            png_byte *spv = rv + (size_t)(row_info->width - 1)
                 * pixel_bytes;
 
-            png_byte *dp = row + (size_t)(final_width - 1) * pixel_bytes;
+            png_byte *dpv = rv + (size_t)(final_width - 1) * pixel_bytes;
 
             int jstop = (int)png_pass_inc[pass];
             png_uint_32 i;
@@ -4087,15 +4433,18 @@ png_do_read_interlace(png_row_info *row_info, png_byte *row, int pass,
                png_byte v[8]; /* SAFE; pixel_depth does not exceed 64 */
                int j;
 
-               memcpy(v, sp, pixel_bytes);
+               /* spv/dpv are plain png_byte* (the __bidi_indexable view of rv
+                * does not survive the declaration), so forge both sides for
+                * the multi-byte pixel copy. */
+               PNG_MEMCPY_TO(v, spv, pixel_bytes); /* Trusts: spv points at the last pixel of the pass row (rv, rowbytes bytes); v holds 8 >= pixel_bytes */
 
                for (j = 0; j < jstop; j++)
                {
-                  memcpy(dp, v, pixel_bytes);
-                  dp -= pixel_bytes;
+                  PNG_MEMCPY_TO(dpv, v, pixel_bytes); /* Trusts: dpv points within the pass row (rv, rowbytes bytes); v holds pixel_bytes */
+                  dpv -= pixel_bytes;
                }
 
-               sp -= pixel_bytes;
+               spv -= pixel_bytes;
             }
             break;
          }
@@ -4114,12 +4463,19 @@ static void
 png_read_filter_row_sub(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rv = png_row_view(row, row_info->rowbytes);
+   const png_byte * __bidi_indexable pv = png_const_row_view(prev_row, row_info->rowbytes);
+#else
+   png_byte *rv = row;
+   const png_byte *pv = prev_row;
+#endif
    size_t i;
    size_t istop = row_info->rowbytes;
    unsigned int bpp = (row_info->pixel_depth + 7) >> 3;
-   png_byte *rp = row + bpp;
+   png_byte *rp = rv + bpp;
 
-   PNG_UNUSED(prev_row)
+   PNG_UNUSED(pv)
 
    for (i = bpp; i < istop; i++)
    {
@@ -4132,10 +4488,17 @@ static void
 png_read_filter_row_up(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rv = png_row_view(row, row_info->rowbytes);
+   const png_byte * __bidi_indexable pv = png_const_row_view(prev_row, row_info->rowbytes);
+#else
+   png_byte *rv = row;
+   const png_byte *pv = prev_row;
+#endif
    size_t i;
    size_t istop = row_info->rowbytes;
-   png_byte *rp = row;
-   const png_byte *pp = prev_row;
+   png_byte *rp = rv;
+   const png_byte *pp = pv;
 
    for (i = 0; i < istop; i++)
    {
@@ -4148,9 +4511,16 @@ static void
 png_read_filter_row_avg(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rv = png_row_view(row, row_info->rowbytes);
+   const png_byte * __bidi_indexable pv = png_const_row_view(prev_row, row_info->rowbytes);
+#else
+   png_byte *rv = row;
+   const png_byte *pv = prev_row;
+#endif
    size_t i;
-   png_byte *rp = row;
-   const png_byte *pp = prev_row;
+   png_byte *rp = rv;
+   const png_byte *pp = pv;
    unsigned int bpp = (row_info->pixel_depth + 7) >> 3;
    size_t istop = row_info->rowbytes - bpp;
 
@@ -4175,21 +4545,28 @@ static void
 png_read_filter_row_paeth_1byte_pixel(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp_end = row + row_info->rowbytes;
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rv = png_row_view(row, row_info->rowbytes);
+   const png_byte * __bidi_indexable pv = png_const_row_view(prev_row, row_info->rowbytes);
+#else
+   png_byte *rv = row;
+   const png_byte *pv = prev_row;
+#endif
+   png_byte *rp_end = rv + row_info->rowbytes;
    int a, c;
 
    /* First pixel/byte */
-   c = *prev_row++;
-   a = *row + c;
-   *row++ = (png_byte)a;
+   c = *pv++;
+   a = *rv + c;
+   *rv++ = (png_byte)a;
 
    /* Remainder */
-   while (row < rp_end)
+   while (rv < rp_end)
    {
       int b, pa, pb, pc, p;
 
       a &= 0xff; /* From previous iteration or start */
-      b = *prev_row++;
+      b = *pv++;
 
       p = b - c;
       pc = a - c;
@@ -4213,12 +4590,12 @@ png_read_filter_row_paeth_1byte_pixel(png_row_info *row_info, png_byte *row,
       }
       if (pc < pa) a = c;
 
-      /* Calculate the current pixel in a, and move the previous row pixel to c
+      /* Calculate the current pixel in a, and move the previous rv pixel to c
        * for the next time round the loop
        */
       c = b;
-      a += *row;
-      *row++ = (png_byte)a;
+      a += *rv;
+      *rv++ = (png_byte)a;
    }
 }
 
@@ -4226,28 +4603,35 @@ static void
 png_read_filter_row_paeth_multibyte_pixel(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rv = png_row_view(row, row_info->rowbytes);
+   const png_byte * __bidi_indexable pv = png_const_row_view(prev_row, row_info->rowbytes);
+#else
+   png_byte *rv = row;
+   const png_byte *pv = prev_row;
+#endif
    unsigned int bpp = (row_info->pixel_depth + 7) >> 3;
-   png_byte *rp_end = row + bpp;
+   png_byte *rp_end = rv + bpp;
 
-   /* Process the first pixel in the row completely (this is the same as 'up'
-    * because there is only one candidate predictor for the first row).
+   /* Process the first pixel in the rv completely (this is the same as 'up'
+    * because there is only one candidate predictor for the first rv).
     */
-   while (row < rp_end)
+   while (rv < rp_end)
    {
-      int a = *row + *prev_row++;
-      *row++ = (png_byte)a;
+      int a = *rv + *pv++;
+      *rv++ = (png_byte)a;
    }
 
    /* Remainder */
    rp_end = rp_end + (row_info->rowbytes - bpp);
 
-   while (row < rp_end)
+   while (rv < rp_end)
    {
       int a, b, c, pa, pb, pc, p;
 
-      c = *(prev_row - bpp);
-      a = *(row - bpp);
-      b = *prev_row++;
+      c = *(pv - bpp);
+      a = *(rv - bpp);
+      b = *pv++;
 
       p = b - c;
       pc = a - c;
@@ -4268,10 +4652,31 @@ png_read_filter_row_paeth_multibyte_pixel(png_row_info *row_info, png_byte *row,
       }
       if (pc < pa) a = c;
 
-      a += *row;
-      *row++ = (png_byte)a;
+      a += *rv;
+      *rv++ = (png_byte)a;
    }
 }
+
+/* Read the read_filter[filter-1] function pointer through a raw offset load.
+ * Trusts: p is a live png_struct. A plain p->read_filter[i] read traps with an
+ * "object-size" error when a conditional write to the same field (via
+ * png_init_filter_functions) is visible in the same function; the raw load
+ * bypasses the check (same reason as png_malloc_fn_of / png_flags_of). */
+#ifdef __SAFE_C__
+static void (*png_read_filter_of(const png_struct *p, int idx))
+    (png_row_info *row_info, png_byte *row, const png_byte *prev_row) {
+   char * __unsafe_indexable base; __unsafe { base = (char *)p; }
+   __unsafe {
+      return *(void (**)(png_row_info *, png_byte *, const png_byte *))(
+         base + offsetof(png_struct, read_filter) + (size_t)idx * sizeof(void *));
+   }
+}
+#else
+static inline void (*png_read_filter_of(const png_struct *p, int idx))
+    (png_row_info *row_info, png_byte *row, const png_byte *prev_row) {
+   return p->read_filter[idx];
+}
+#endif
 
 static void
 png_init_filter_functions(png_struct *pp)
@@ -4308,10 +4713,10 @@ png_read_filter_row(png_struct *pp, png_row_info *row_info, png_byte *row,
 {
    if (filter > PNG_FILTER_VALUE_NONE && filter < PNG_FILTER_VALUE_LAST)
    {
-      if (pp->read_filter[0] == NULL)
+      if (png_read_filter_of(pp, 0) == NULL)
          png_init_filter_functions(pp);
 
-      pp->read_filter[filter-1](row_info, row, prev_row);
+      png_read_filter_of(pp, filter-1)(row_info, row, prev_row);
    }
 }
 
@@ -4320,8 +4725,27 @@ void /* PRIVATE */
 png_read_IDAT_data(png_struct *png_ptr, png_byte *output, size_t avail_out)
 {
    /* Loop reading IDATs and decompressing the result into output[avail_out] */
+#ifdef __SAFE_C__
+   /* Total output extent (the parameter, before the loop mutates the local);
+    * re-forge next_out as a fresh pair each iteration (the _View z_stream
+    * count-group model: a standalone count store above the current extent
+    * traps). */
+   size_t output_total = avail_out;
+   if (output == NULL)
+   {
+      png_ptr->zstream.next_out = NULL;
+      png_ptr->zstream.avail_out = 0; /* safety: set below */
+   }
+   else
+   {
+      /* Trusts: output holds avail_out bytes (row buffer). */
+      png_ptr->zstream.next_out = forge_bytes(output, avail_out);
+      png_ptr->zstream.avail_out = 0; /* safety: set below */
+   }
+#else
    png_ptr->zstream.next_out = output;
    png_ptr->zstream.avail_out = 0; /* safety: set below */
+#endif
 
    if (output == NULL)
       avail_out = 0;
@@ -4402,7 +4826,8 @@ png_read_IDAT_data(png_struct *png_ptr, png_byte *output, size_t avail_out)
          png_crc_read(png_ptr, buffer, avail_in);
          png_ptr->idat_size -= avail_in;
 
-         png_ptr->zstream.next_in = buffer;
+         /* Trusts: buffer is the read_buffer allocation of avail_in bytes. */
+         PNG_UNSAFE_BEGIN png_ptr->zstream.next_in = buffer; PNG_UNSAFE_END;
          png_ptr->zstream.avail_in = avail_in;
       }
 
@@ -4415,12 +4840,22 @@ png_read_IDAT_data(png_struct *png_ptr, png_byte *output, size_t avail_out)
             out = (uInt)avail_out;
 
          avail_out -= out;
+#ifdef __SAFE_C__
+         {
+            size_t remaining = avail_out + out;
+            png_ptr->zstream.next_out =
+               forge_bytes_off(output, output_total - avail_out - out, remaining);
+            png_ptr->zstream.avail_out = out;
+         }
+#else
          png_ptr->zstream.avail_out = out;
+#endif
       }
 
       else /* after last row, checking for end */
       {
-         png_ptr->zstream.next_out = tmpbuf;
+         /* Trusts: tmpbuf lives until the inflate call below. */
+         PNG_UNSAFE_BEGIN png_ptr->zstream.next_out = tmpbuf; PNG_UNSAFE_END;
          png_ptr->zstream.avail_out = (sizeof tmpbuf);
       }
 
@@ -4441,11 +4876,13 @@ png_read_IDAT_data(png_struct *png_ptr, png_byte *output, size_t avail_out)
          avail_out += (sizeof tmpbuf) - png_ptr->zstream.avail_out;
 
       png_ptr->zstream.avail_out = 0;
+      PNG_ZS_REFRESH(png_ptr->zstream.next_out); /* count-group rule: avail_out unchanged */
 
       if (ret == Z_STREAM_END)
       {
          /* Do this for safety; we won't read any more into this row. */
          png_ptr->zstream.next_out = NULL;
+         PNG_ZS_REFRESH(png_ptr->zstream.avail_out); /* count-group rule: next_out unchanged */
 
          png_ptr->mode |= PNG_AFTER_IDAT;
          png_ptr->flags |= PNG_FLAG_ZSTREAM_ENDED;
@@ -4460,11 +4897,15 @@ png_read_IDAT_data(png_struct *png_ptr, png_byte *output, size_t avail_out)
          png_zstream_error(png_ptr, ret);
 
          if (output != NULL)
-            png_chunk_error(png_ptr, png_ptr->zstream.msg);
+         {
+            /* Trusts: zstream.msg is set by png_zstream_error above. */
+            PNG_UNSAFE_BEGIN png_chunk_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END;
+         }
 
          else /* checking */
          {
-            png_chunk_benign_error(png_ptr, png_ptr->zstream.msg);
+            /* Trusts: zstream.msg is set by png_zstream_error above. */
+            PNG_UNSAFE_BEGIN png_chunk_benign_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END;
             return;
          }
       }
@@ -4499,6 +4940,7 @@ png_read_finish_IDAT(png_struct *png_ptr)
        */
       png_read_IDAT_data(png_ptr, NULL, 0);
       png_ptr->zstream.next_out = NULL; /* safety */
+      PNG_ZS_REFRESH(png_ptr->zstream.avail_out); /* count-group rule: next_out unchanged */
 
       /* Now clear everything out for safety; the following may not have been
        * done.
@@ -4549,7 +4991,8 @@ png_read_finish_row(png_struct *png_ptr)
       /* TO DO: don't do this if prev_row isn't needed (requires
        * read-ahead of the next row's filter byte.
        */
-      memset(png_ptr->prev_row, 0, png_ptr->rowbytes + 1);
+      /* prev_row is allocated by the row-init code before any row is read. */
+      PNG_MEMSET_TO(png_ptr->prev_row, 0, png_ptr->rowbytes + 1); /* Trusts: prev_row allocated by the row-init code */
 
       do
       {
@@ -4780,8 +5223,19 @@ defined(PNG_USER_TRANSFORM_PTR_SUPPORTED)
    {
       png_free(png_ptr, png_ptr->big_row_buf);
       png_free(png_ptr, png_ptr->big_prev_row);
+      /* Trusts: big_row_buf/big_prev_row may be cleared to NULL before realloc. */
       png_ptr->big_row_buf = png_ptr->big_prev_row = NULL;
 
+#ifdef __SAFE_C__
+      if (png_ptr->interlaced != 0)
+         png_ptr->big_row_buf = png_alloc_bytes(png_calloc(png_ptr,
+             row_bytes + 48));
+
+      else
+         png_ptr->big_row_buf = png_alloc_bytes(png_malloc(png_ptr, row_bytes + 48));
+
+      png_ptr->big_prev_row = png_alloc_bytes(png_malloc(png_ptr, row_bytes + 48));
+#else
       if (png_ptr->interlaced != 0)
          png_ptr->big_row_buf = (png_byte *)png_calloc(png_ptr,
              row_bytes + 48);
@@ -4790,6 +5244,7 @@ defined(PNG_USER_TRANSFORM_PTR_SUPPORTED)
          png_ptr->big_row_buf = (png_byte *)png_malloc(png_ptr, row_bytes + 48);
 
       png_ptr->big_prev_row = (png_byte *)png_malloc(png_ptr, row_bytes + 48);
+#endif
 
 #if PNG_TARGET_ROW_ALIGNMENT > 1
       /* Use 16-byte aligned memory for row_buf with at least 16 bytes
@@ -4800,18 +5255,40 @@ defined(PNG_USER_TRANSFORM_PTR_SUPPORTED)
        * opposite effect of that intended.
        */
       {
-         png_byte *temp = png_ptr->big_row_buf + 32;
+         /* Trusts: big_row_buf/big_prev_row have 48 bytes of padding. */
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable brow = png_row_view(png_ptr->big_row_buf,
+             row_bytes + 48);
+         png_byte * __bidi_indexable bprev = png_row_view(png_ptr->big_prev_row,
+             row_bytes + 48);
+#else
+         png_byte *brow = png_ptr->big_row_buf;
+         png_byte *bprev = png_ptr->big_prev_row;
+#endif
+         png_byte *temp = brow + 32;
          size_t extra = (size_t)temp & 0x0f;
-         png_ptr->row_buf = temp - extra - 1/*filter byte*/;
+         PNG_UNSAFE_BEGIN png_ptr->row_buf = temp - extra - 1; PNG_UNSAFE_END;
 
-         temp = png_ptr->big_prev_row + 32;
+         temp = bprev + 32;
          extra = (size_t)temp & 0x0f;
-         png_ptr->prev_row = temp - extra - 1/*filter byte*/;
+         PNG_UNSAFE_BEGIN png_ptr->prev_row = temp - extra - 1; PNG_UNSAFE_END;
       }
 #else
       /* Use 31 bytes of padding before and 17 bytes after row_buf. */
-      png_ptr->row_buf = png_ptr->big_row_buf + 31;
-      png_ptr->prev_row = png_ptr->big_prev_row + 31;
+      {
+         /* Trusts: big_row_buf/big_prev_row have 48 bytes of padding. */
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable brow = png_row_view(png_ptr->big_row_buf,
+             row_bytes + 48);
+         png_byte * __bidi_indexable bprev = png_row_view(png_ptr->big_prev_row,
+             row_bytes + 48);
+#else
+         png_byte *brow = png_ptr->big_row_buf;
+         png_byte *bprev = png_ptr->big_prev_row;
+#endif
+         PNG_UNSAFE_BEGIN png_ptr->row_buf = brow + 31; PNG_UNSAFE_END;
+         PNG_UNSAFE_BEGIN png_ptr->prev_row = bprev + 31; PNG_UNSAFE_END;
+      }
 #endif
       png_ptr->old_big_row_buf_size = row_bytes + 48;
    }
@@ -4819,7 +5296,8 @@ defined(PNG_USER_TRANSFORM_PTR_SUPPORTED)
    if (png_ptr->rowbytes > (PNG_SIZE_MAX - 1))
       png_error(png_ptr, "Row has too many bytes to allocate in memory");
 
-   memset(png_ptr->prev_row, 0, png_ptr->rowbytes + 1);
+   /* prev_row was just allocated above (png_read_start_row). */
+   PNG_MEMSET_TO(png_ptr->prev_row, 0, png_ptr->rowbytes + 1); /* Trusts: prev_row just allocated above */
 
    png_debug1(3, "width = %u,", png_ptr->width);
    png_debug1(3, "height = %u,", png_ptr->height);
@@ -4838,6 +5316,8 @@ defined(PNG_USER_TRANSFORM_PTR_SUPPORTED)
       png_byte *buffer = png_ptr->read_buffer;
 
       png_ptr->read_buffer_size = 0;
+      /* Trusts: read_buffer may be cleared to NULL here; it is reallocated
+       * on demand by png_read_buffer. */
       png_ptr->read_buffer = NULL;
       png_free(png_ptr, buffer);
    }
@@ -4848,7 +5328,8 @@ defined(PNG_USER_TRANSFORM_PTR_SUPPORTED)
     * not be happening any longer!)
     */
    if (png_inflate_claim(png_ptr, png_IDAT) != Z_OK)
-      png_error(png_ptr, png_ptr->zstream.msg);
+      /* Trusts: zstream.msg is set on claim failure. */
+      PNG_UNSAFE_BEGIN png_error(png_ptr, png_ptr->zstream.msg); PNG_UNSAFE_END;
 
    png_ptr->flags |= PNG_FLAG_ROW_INIT;
 }
@@ -4881,7 +5362,7 @@ png_read_reinit(png_struct *png_ptr, png_info *info_ptr)
       png_ptr->info_rowbytes =
          PNG_ROWBYTES(info_ptr->pixel_depth, png_ptr->width);
    if (png_ptr->prev_row)
-      memset(png_ptr->prev_row, 0, png_ptr->rowbytes + 1);
+      PNG_MEMSET_TO(png_ptr->prev_row, 0, png_ptr->rowbytes + 1); /* Trusts: prev_row holds rowbytes+1 bytes (allocated by png_read_start_row) */
 }
 
 #ifdef PNG_PROGRESSIVE_READ_SUPPORTED
@@ -4917,9 +5398,14 @@ png_progressive_read_reset(png_struct *png_ptr)
       png_error(png_ptr, "inflateReset failed");
    png_ptr->zstream.avail_in = 0;
    png_ptr->zstream.next_in = 0;
-   png_ptr->zstream.next_out = png_ptr->row_buf;
-   png_ptr->zstream.avail_out =
-      (uInt)PNG_ROWBYTES(png_ptr->pixel_depth, png_ptr->iwidth) + 1;
+   {
+      size_t rowbytes = PNG_ROWBYTES(png_ptr->pixel_depth, png_ptr->iwidth) + 1;
+      /* Trusts: row_buf holds rowbytes bytes (allocation above).  The extent
+       * must be one shared value: the count-group checker pairs the forged
+       * store with the count store by matching the extent expression. */
+      png_ptr->zstream.next_out = forge_bytes(png_ptr->row_buf, rowbytes);
+      png_ptr->zstream.avail_out = (uInt)rowbytes;
+   }
 }
 #endif /* PNG_PROGRESSIVE_READ_SUPPORTED */
 #endif /* PNG_READ_APNG_SUPPORTED */

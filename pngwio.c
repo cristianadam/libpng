@@ -32,8 +32,12 @@ png_write_data(png_struct *png_ptr, const png_byte *data, size_t length)
 {
    /* NOTE: write_data_fn must not change the buffer! */
    if (png_ptr->write_data_fn != NULL )
+      #ifdef __SAFE_C__
+      (*(png_ptr->write_data_fn))(png_ptr, png_mutable_bytes(data), length);
+#else
       (*(png_ptr->write_data_fn))(png_ptr, png_constcast(png_byte *,data),
           length);
+#endif
 
    else
       png_error(png_ptr, "Call to NULL write function");
@@ -53,7 +57,15 @@ png_default_write_data(png_struct *png_ptr, png_byte *data, size_t length)
    if (png_ptr == NULL)
       return;
 
+   #ifdef __SAFE_C__
+   /* data holds `length` bytes per the caller's contract; forge the bounded
+    * view so the hardened fwrite bounds-check passes. */
+   const png_byte * __bidi_indexable dv;
+   PNG_UNSAFE_BEGIN dv = __unsafe_forge_bidi_indexable(const png_byte *, data, length); PNG_UNSAFE_END;
+   check = fwrite(dv, 1, length, png_io_file(png_ptr->io_ptr));
+#else
    check = fwrite(data, 1, length, (FILE *)png_ptr->io_ptr);
+#endif
 
    if (check != length)
       png_error(png_ptr, "Write Error");
@@ -81,7 +93,11 @@ png_default_flush(png_struct *png_ptr)
    if (png_ptr == NULL)
       return;
 
+   #ifdef __SAFE_C__
+   io_ptr = png_io_file(png_ptr->io_ptr);
+#else
    io_ptr = png_voidcast(FILE *, png_ptr->io_ptr);
+#endif
    fflush(io_ptr);
 }
 #  endif

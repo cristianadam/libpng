@@ -59,7 +59,7 @@ png_init_filter_functions_neon(png_struct *pp, unsigned int bpp)
 static void
 png_target_free_data_arm(png_struct *pp)
 {
-   void *ptr = pp->target_data;
+   void * PNG_SINGLE ptr = pp->target_data;
    pp->target_data = NULL;
    png_free(pp, ptr);
 }
@@ -77,9 +77,11 @@ png_target_free_data_arm(png_struct *pp)
  */
 #include "palette_neon_intrinsics.c"
 
-static int
+PNG_SIMD_UNSAFE static int
 png_target_do_expand_palette_neon(png_struct *png_ptr, png_row_info *row_info,
-    png_byte *row, const png_color *palette, const png_byte *trans_alpha,
+    png_byte * PNG_UNSAFE_INDEXABLE row,
+    const png_color * PNG_NULLABLE PNG_UNSAFE_INDEXABLE palette,
+    const png_byte * PNG_NULLABLE PNG_UNSAFE_INDEXABLE trans_alpha,
     int num_trans)
 {
    /* NOTE: it is important that this is done. row_info->width is not a CSE
@@ -112,7 +114,7 @@ png_target_do_expand_palette_neon(png_struct *png_ptr, png_row_info *row_info,
    if (row_info->color_type == PNG_COLOR_TYPE_PALETTE &&
        row_info->bit_depth == 8 /* <8 requires a bigger "riffled" palette */)
    {
-      const png_byte *sp = row + (row_width - 1); /* 8 bit palette index */
+      const png_byte * PNG_UNSAFE_INDEXABLE sp = row + (row_width - 1); /* 8 bit palette index */
       if (num_trans > 0)
       {
          /* This case needs a "riffled" palette.  In this implementation the
@@ -145,7 +147,7 @@ png_target_do_expand_palette_neon(png_struct *png_ptr, png_row_info *row_info,
           * way despite the fact that the comments in the neon palette code
           * obfuscate what is happening.
           */
-         png_byte *dp = row + (4/*RGBA*/*row_width - 1);
+         png_byte * PNG_UNSAFE_INDEXABLE dp = row + (4/*RGBA*/*row_width - 1);
 
          /* Cosmin Truta: "Sometimes row_info->bit_depth has been changed to 8.
           * In these cases, the palette hasn't been riffled."
@@ -194,7 +196,7 @@ png_target_do_expand_palette_neon(png_struct *png_ptr, png_row_info *row_info,
       else
       {
          /* No tRNS chunk (num_trans == 0), expand to RGB not RGBA. */
-         png_byte *dp = row + (3/*RGB*/ * (size_t)row_width - 1);
+         png_byte * PNG_UNSAFE_INDEXABLE dp = row + (3/*RGB*/ * (size_t)row_width - 1);
 
          png_uint_32 i = png_target_do_expand_palette_rgb8_neon(palette,
                row_info->width, &sp, &dp);
@@ -226,7 +228,30 @@ clear_flag:
    return 0;
 }
 
-#define png_target_do_expand_palette_impl png_target_do_expand_palette_neon
+/* Keep the checked libpng state at this boundary.  The NEON implementation
+ * above uses unchecked cursors only after these null checks and cursor
+ * conversions; row points at row_buf here, while the NEON code expects the
+ * first pixel byte (row_buf + 1). */
+static int
+png_target_do_expand_palette_neon_checked(png_struct *png_ptr,
+    png_row_info *row_info, png_byte * PNG_NULLABLE row,
+    const png_color * PNG_NULLABLE palette,
+    const png_byte * PNG_NULLABLE trans_alpha, int num_trans)
+{
+   png_byte * PNG_UNSAFE_INDEXABLE row_i = row;
+   const png_color * PNG_UNSAFE_INDEXABLE palette_i = palette;
+   const png_byte * PNG_UNSAFE_INDEXABLE trans_alpha_i = trans_alpha;
+
+   if (row_i == NULL || palette_i == NULL ||
+       (num_trans > 0 && trans_alpha_i == NULL))
+      return 0;
+
+   return png_target_do_expand_palette_neon(png_ptr, row_info, row_i + 1,
+         palette_i, trans_alpha_i, num_trans);
+}
+
+#define png_target_do_expand_palette_impl \
+   png_target_do_expand_palette_neon_checked
 /* EXPAND_PALETTE */
 
 #endif /*TODO*/

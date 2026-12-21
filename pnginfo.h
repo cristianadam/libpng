@@ -73,9 +73,14 @@ struct png_info_def
 
 #ifdef PNG_iCCP_SUPPORTED
    /* iCCP chunk data. */
-   char *iccp_name;           /* profile name */
-   png_byte *iccp_profile;    /* International Color Consortium profile data */
+   char * PNG_NULLABLE iccp_name;           /* profile name */
    png_uint_32 iccp_proflen;  /* ICC profile data length */
+   /* iccp_profile is nonnull whenever PNG_INFO_iCCP is valid (png_set_iCCP
+    * rejects a NULL profile); png_free_data clears it only together with the
+    * valid flag and the count, so the nonnull inference holds at every
+    * dereference site.
+    */
+   png_byte * PNG_COUNTED_BY(iccp_proflen) iccp_profile;    /* International Color Consortium profile data */
 #endif
 
 #ifdef PNG_cLLI_SUPPORTED
@@ -107,7 +112,7 @@ struct png_info_def
     */
    int num_text; /* number of comments read or comments to write */
    int max_text; /* current size of text array */
-   png_text *text; /* array of comments read or comments to write */
+   png_text * PNG_NULLABLE PNG_COUNTED_BY(max_text) text; /* array of comments read or comments to write */
 #endif /* TEXT */
 
 #ifdef PNG_tIME_SUPPORTED
@@ -138,7 +143,7 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
     * single color specified that should be treated as fully transparent.
     * Data is valid if (valid & PNG_INFO_tRNS) is non-zero.
     */
-   png_byte *trans_alpha;    /* alpha values for paletted image */
+   png_byte * PNG_NULLABLE trans_alpha;    /* alpha values for paletted image */
    png_color_16 trans_color; /* transparent color for non-palette image */
 #endif
 
@@ -175,7 +180,7 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
 
 #ifdef PNG_eXIf_SUPPORTED
    png_uint_32 num_exif;  /* Added at libpng-1.6.31 */
-   png_byte *exif;
+   png_byte * PNG_NULLABLE exif;
 #endif
 
 #ifdef PNG_hIST_SUPPORTED
@@ -185,7 +190,7 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
     * values in the range [0,65535]. Data valid if (valid & PNG_INFO_hIST)
     * is non-zero.
     */
-   png_uint_16 *hist;
+   png_uint_16 * PNG_NULLABLE hist;
 #endif
 
 #ifdef PNG_pCAL_SUPPORTED
@@ -200,11 +205,12 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
     * implemented, and for a description of the ASCII parameter strings.
     * Data values are valid if (valid & PNG_INFO_pCAL) non-zero.
     */
-   char *pcal_purpose;      /* pCAL chunk description string */
+   char * PNG_NULLABLE pcal_purpose;      /* pCAL chunk description string */
    png_int_32 pcal_X0;      /* minimum value */
    png_int_32 pcal_X1;      /* maximum value */
-   char *pcal_units;        /* Latin-1 string giving physical units */
-   char **pcal_params;      /* ASCII strings containing parameter values */
+   char * PNG_NULLABLE pcal_units;        /* Latin-1 string giving physical units */
+   /* Both the strings and the string-pointer array may be NULL. */
+   char * PNG_NULLABLE * PNG_NULLABLE pcal_params; /* ASCII parameter values */
    png_byte pcal_type;      /* equation type (see PNG_EQUATION_ below) */
    png_byte pcal_nparams;   /* number of parameters given in pcal_params */
 #endif
@@ -214,7 +220,7 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
 
 #ifdef PNG_STORE_UNKNOWN_CHUNKS_SUPPORTED
    /* Storage for unknown chunks that the library doesn't recognize. */
-   png_unknown_chunk *unknown_chunks;
+   png_unknown_chunk * PNG_NULLABLE unknown_chunks;
 
    /* The type of this field is limited by the type of
     * png_struct::user_chunk_cache_max, else overflow can occur.
@@ -224,7 +230,7 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
 
 #ifdef PNG_sPLT_SUPPORTED
    /* Data on sPLT chunks (there may be more than one). */
-   png_sPLT_t *splt_palettes;
+   png_sPLT_t * PNG_NULLABLE splt_palettes;
    int         splt_palettes_num; /* Match type returned by png_get API */
 #endif
 
@@ -237,15 +243,15 @@ defined(PNG_READ_BACKGROUND_SUPPORTED)
     * non-zero.
     */
    png_byte scal_unit;         /* unit of physical scale */
-   char *scal_s_width;     /* string containing height */
-   char *scal_s_height;    /* string containing width */
+   char * PNG_NULLABLE scal_s_width;     /* string containing height */
+   char * PNG_NULLABLE scal_s_height;    /* string containing width */
 #endif
 
 #ifdef PNG_INFO_IMAGE_SUPPORTED
    /* Memory has been allocated if (valid & PNG_ALLOCATED_INFO_ROWS)
       non-zero */
    /* Data valid if (valid & PNG_INFO_IDAT) non-zero */
-   png_byte **row_pointers;        /* the image bits */
+   png_byte ** PNG_NULLABLE row_pointers;        /* the image bits */
 #endif
 
 #ifdef PNG_cHRM_SUPPORTED

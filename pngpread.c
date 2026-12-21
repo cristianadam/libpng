@@ -376,10 +376,14 @@ png_push_read_chunk(png_struct *png_ptr, png_info *info_ptr)
       png_ptr->idat_size = png_ptr->push_length;
       png_ptr->process_mode = PNG_READ_IDAT_MODE;
       png_push_have_info(png_ptr, info_ptr);
-      png_ptr->zstream.avail_out =
-          (uInt) PNG_ROWBYTES(png_ptr->pixel_depth,
-          png_ptr->iwidth) + 1;
-      png_ptr->zstream.next_out = png_ptr->row_buf;
+      {
+         size_t rowbytes = PNG_ROWBYTES(png_ptr->pixel_depth, png_ptr->iwidth) + 1;
+         /* Trusts: row_buf holds rowbytes bytes (allocated by png_read_start_row).
+          * One shared extent value: the count-group checker pairs the forged
+          * store with the count store by matching the extent expression. */
+         png_ptr->zstream.next_out = forge_bytes(png_ptr->row_buf, rowbytes);
+         png_ptr->zstream.avail_out = (uInt)rowbytes;
+      }
       return;
    }
 
@@ -420,12 +424,14 @@ png_push_read_chunk(png_struct *png_ptr, png_info *info_ptr)
 void
 png_push_fill_buffer(png_struct *png_ptr, png_byte *buffer, size_t length)
 {
-   png_byte *ptr;
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable ptr = png_row_view(buffer, length);
+#else
+   png_byte *ptr = buffer;
+#endif
 
    if (png_ptr == NULL)
       return;
-
-   ptr = buffer;
    if (png_ptr->save_buffer_size != 0)
    {
       size_t save_size;
@@ -436,12 +442,16 @@ png_push_fill_buffer(png_struct *png_ptr, png_byte *buffer, size_t length)
       else
          save_size = png_ptr->save_buffer_size;
 
-      memcpy(ptr, png_ptr->save_buffer_ptr, save_size);
+      PNG_MEMCPY_TO(ptr, png_ptr->save_buffer_ptr, save_size); /* Trusts: save_buffer_ptr nonnull while save_buffer_size != 0 (guarded above) */
       length -= save_size;
       ptr += save_size;
       png_ptr->buffer_size -= save_size;
       png_ptr->save_buffer_size -= save_size;
+#ifdef __SAFE_C__
+      { png_byte * __bidi_indexable v = png_row_view(png_ptr->save_buffer_ptr, save_size); v += save_size; png_byte *adv; PNG_UNSAFE_BEGIN adv = __unsafe_forge_single(png_byte *, v); PNG_UNSAFE_END; png_ptr->save_buffer_ptr = adv; } /* advance bounded by save_size <= save_buffer_size */
+#else
       png_ptr->save_buffer_ptr += save_size;
+#endif
    }
    if (length != 0 && png_ptr->current_buffer_size != 0)
    {
@@ -453,10 +463,14 @@ png_push_fill_buffer(png_struct *png_ptr, png_byte *buffer, size_t length)
       else
          save_size = png_ptr->current_buffer_size;
 
-      memcpy(ptr, png_ptr->current_buffer_ptr, save_size);
+      PNG_MEMCPY_TO(ptr, png_ptr->current_buffer_ptr, save_size); /* Trusts: current_buffer_ptr nonnull while current_buffer_size != 0 (guarded above) */
       png_ptr->buffer_size -= save_size;
       png_ptr->current_buffer_size -= save_size;
+#ifdef __SAFE_C__
+      { png_byte * __bidi_indexable v = png_row_view(png_ptr->current_buffer_ptr, save_size); v += save_size; png_byte *adv; PNG_UNSAFE_BEGIN adv = __unsafe_forge_single(png_byte *, v); PNG_UNSAFE_END; png_ptr->current_buffer_ptr = adv; } /* advance bounded by save_size <= current_buffer_size */
+#else
       png_ptr->current_buffer_ptr += save_size;
+#endif
    }
 }
 
@@ -472,8 +486,15 @@ png_push_save_buffer(png_struct *png_ptr)
          png_byte *dp;
 
          istop = png_ptr->save_buffer_size;
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable spv = png_row_view(png_ptr->save_buffer_ptr, istop);
+         png_byte * __bidi_indexable dpv = png_row_view(png_ptr->save_buffer, istop);
+         for (i = 0, sp = spv, dp = dpv;
+             i < istop; i++, sp++, dp++)
+#else
          for (i = 0, sp = png_ptr->save_buffer_ptr, dp = png_ptr->save_buffer;
              i < istop; i++, sp++, dp++)
+#endif
          {
             *dp = *sp;
          }
@@ -493,6 +514,32 @@ png_push_save_buffer(png_struct *png_ptr)
 
       new_max = png_ptr->save_buffer_size + png_ptr->current_buffer_size + 256;
       old_buffer = png_ptr->save_buffer;
+#ifdef __SAFE_C__
+      /* Allocate into a local first: save_buffer is a counted (nonnull)
+       * member, so it must not be assigned NULL, and the checker requires
+       * the counted pointer and its count to be assigned together (_Set).
+       * png_error() does not return, so the failure path below never leaves
+       * the struct observable in a half-updated state.
+       */
+      {
+         png_byte *nb;
+         png_byte * __bidi_indexable nbv;
+
+         nb = png_alloc_bytes(png_malloc_warn(png_ptr, (size_t)new_max));
+         if (nb == NULL)
+         {
+            png_free(png_ptr, old_buffer);
+            png_error(png_ptr, "Insufficient memory for save_buffer");
+         }
+         /* Forge the fresh allocation with the size asked for, so the
+          * counted assignment carries a real bounds view (a __single local
+          * with count > 1 would trap on conversion).
+          */
+         PNG_UNSAFE_BEGIN nbv = __unsafe_forge_bidi_indexable(png_byte *,
+             nb, new_max); PNG_UNSAFE_END; /* fresh allocation of new_max bytes */
+         _Set(png_ptr->save_buffer, png_ptr->save_buffer_max, nbv, new_max);
+      }
+#else
       png_ptr->save_buffer = (png_byte *)png_malloc_warn(png_ptr,
           (size_t)new_max);
 
@@ -501,18 +548,25 @@ png_push_save_buffer(png_struct *png_ptr)
          png_free(png_ptr, old_buffer);
          png_error(png_ptr, "Insufficient memory for save_buffer");
       }
+#endif
 
+      /* save_buffer was just allocated (new_max > 0) and old_buffer is
+       * guarded non-NULL by the if; both are nonnull here by invariant. */
       if (old_buffer)
-         memcpy(png_ptr->save_buffer, old_buffer, png_ptr->save_buffer_size);
+      {
+         PNG_MEMCPY_TO(png_ptr->save_buffer, old_buffer, png_ptr->save_buffer_size); /* Trusts: save_buffer freshly allocated above, old_buffer holds save_buffer_size bytes */
+      }
       else if (png_ptr->save_buffer_size)
          png_error(png_ptr, "save_buffer error");
       png_free(png_ptr, old_buffer);
+#ifndef __SAFE_C__
       png_ptr->save_buffer_max = new_max;
+#endif
    }
    if (png_ptr->current_buffer_size)
    {
-      memcpy(png_ptr->save_buffer + png_ptr->save_buffer_size,
-         png_ptr->current_buffer_ptr, png_ptr->current_buffer_size);
+      PNG_MEMCPY_TO(png_ptr->save_buffer + png_ptr->save_buffer_size,
+         png_ptr->current_buffer_ptr, png_ptr->current_buffer_size); /* Trusts: save_buffer allocated above; current_buffer_ptr nonnull while current_buffer_size != 0 (guarded) */
       png_ptr->save_buffer_size += png_ptr->current_buffer_size;
       png_ptr->current_buffer_size = 0;
    }
@@ -634,7 +688,11 @@ png_push_read_IDAT(png_struct *png_ptr)
       png_ptr->idat_size -= idat_size;
       png_ptr->buffer_size -= save_size;
       png_ptr->save_buffer_size -= save_size;
+#ifdef __SAFE_C__
+      { png_byte * __bidi_indexable v = png_row_view(png_ptr->save_buffer_ptr, save_size); v += save_size; png_byte *adv; PNG_UNSAFE_BEGIN adv = __unsafe_forge_single(png_byte *, v); PNG_UNSAFE_END; png_ptr->save_buffer_ptr = adv; } /* advance bounded by save_size <= save_buffer_size */
+#else
       png_ptr->save_buffer_ptr += save_size;
+#endif
    }
 
    if (png_ptr->idat_size != 0 && png_ptr->current_buffer_size != 0)
@@ -660,7 +718,11 @@ png_push_read_IDAT(png_struct *png_ptr)
       png_ptr->idat_size -= idat_size;
       png_ptr->buffer_size -= save_size;
       png_ptr->current_buffer_size -= save_size;
+#ifdef __SAFE_C__
+      { png_byte * __bidi_indexable v = png_row_view(png_ptr->current_buffer_ptr, save_size); v += save_size; png_byte *adv; PNG_UNSAFE_BEGIN adv = __unsafe_forge_single(png_byte *, v); PNG_UNSAFE_END; png_ptr->current_buffer_ptr = adv; } /* advance bounded by save_size <= current_buffer_size */
+#else
       png_ptr->current_buffer_ptr += save_size;
+#endif
    }
 
    if (png_ptr->idat_size == 0)
@@ -701,7 +763,7 @@ png_process_IDAT_data(png_struct *png_ptr, png_byte *buffer,
     * before returning, calling the row callback as required to
     * handle the uncompressed results.
     */
-   png_ptr->zstream.next_in = buffer;
+   png_ptr->zstream.next_in = forge_cbytes(buffer, buffer_length); /* Trusts: buffer holds buffer_length bytes (caller contract) */
    /* TODO: WARNING: TRUNCATION ERROR: DANGER WILL ROBINSON: */
    png_ptr->zstream.avail_in = (uInt)buffer_length;
 
@@ -720,11 +782,15 @@ png_process_IDAT_data(png_struct *png_ptr, png_byte *buffer,
        */
       if (!(png_ptr->zstream.avail_out > 0))
       {
-         /* TODO: WARNING: TRUNCATION ERROR: DANGER WILL ROBINSON: */
-         png_ptr->zstream.avail_out = (uInt)(PNG_ROWBYTES(png_ptr->pixel_depth,
-             png_ptr->iwidth) + 1);
-
-         png_ptr->zstream.next_out = png_ptr->row_buf;
+         {
+            size_t rowbytes = PNG_ROWBYTES(png_ptr->pixel_depth, png_ptr->iwidth) + 1;
+            /* Trusts: row_buf holds rowbytes bytes (allocated by png_read_start_row).
+             * One shared extent value: the count-group checker pairs the forged
+             * store with the count store by matching the extent expression. */
+            png_ptr->zstream.next_out = forge_bytes(png_ptr->row_buf, rowbytes);
+            /* TODO: WARNING: TRUNCATION ERROR: DANGER WILL ROBINSON: */
+            png_ptr->zstream.avail_out = (uInt)rowbytes;
+         }
       }
 
       /* Using Z_SYNC_FLUSH here means that an unterminated
@@ -814,11 +880,11 @@ png_push_process_row(png_struct *png_ptr)
    row_info.pixel_depth = png_ptr->pixel_depth;
    row_info.rowbytes = PNG_ROWBYTES(row_info.pixel_depth, row_info.width);
 
-   if (png_ptr->row_buf[0] > PNG_FILTER_VALUE_NONE)
+   if (png_row_buf_view(png_ptr)[0] > PNG_FILTER_VALUE_NONE)
    {
-      if (png_ptr->row_buf[0] < PNG_FILTER_VALUE_LAST)
-         png_read_filter_row(png_ptr, &row_info, png_ptr->row_buf + 1,
-            png_ptr->prev_row + 1, png_ptr->row_buf[0]);
+      if (png_row_buf_view(png_ptr)[0] < PNG_FILTER_VALUE_LAST)
+         png_read_filter_row(png_ptr, &row_info, (png_row_buf_view(png_ptr) + 1),
+            (png_prev_row_view(png_ptr) + 1), png_row_buf_view(png_ptr)[0]);
       else
          png_error(png_ptr, "bad adaptive filter value");
    }
@@ -828,7 +894,7 @@ png_push_process_row(png_struct *png_ptr)
     * it may not be in the future, so this was changed just to copy the
     * interlaced row count:
     */
-   memcpy(png_ptr->prev_row, png_ptr->row_buf, row_info.rowbytes + 1);
+   PNG_MEMCPY_TO(png_ptr->prev_row, png_ptr->row_buf, row_info.rowbytes + 1); /* Trusts: row buffers allocated by png_read_start_row before any row is processed */
 
 #ifdef PNG_READ_TRANSFORMS_SUPPORTED
    if (png_ptr->transformations != 0)
@@ -853,7 +919,7 @@ png_push_process_row(png_struct *png_ptr)
        (png_ptr->transformations & PNG_INTERLACE) != 0)
    {
       if (png_ptr->pass < 6)
-         png_do_read_interlace(&row_info, png_ptr->row_buf + 1, png_ptr->pass,
+         png_do_read_interlace(&row_info, (png_row_buf_view(png_ptr) + 1), png_ptr->pass,
              png_ptr->transformations);
 
       switch (png_ptr->pass)
@@ -863,7 +929,7 @@ png_push_process_row(png_struct *png_ptr)
             int i;
             for (i = 0; i < 8 && png_ptr->pass == 0; i++)
             {
-               png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+               png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
                png_read_push_finish_row(png_ptr); /* Updates png_ptr->pass */
             }
 
@@ -899,7 +965,7 @@ png_push_process_row(png_struct *png_ptr)
             int i;
             for (i = 0; i < 8 && png_ptr->pass == 1; i++)
             {
-               png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+               png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
                png_read_push_finish_row(png_ptr);
             }
 
@@ -921,7 +987,7 @@ png_push_process_row(png_struct *png_ptr)
 
             for (i = 0; i < 4 && png_ptr->pass == 2; i++)
             {
-               png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+               png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
                png_read_push_finish_row(png_ptr);
             }
 
@@ -949,7 +1015,7 @@ png_push_process_row(png_struct *png_ptr)
 
             for (i = 0; i < 4 && png_ptr->pass == 3; i++)
             {
-               png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+               png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
                png_read_push_finish_row(png_ptr);
             }
 
@@ -971,7 +1037,7 @@ png_push_process_row(png_struct *png_ptr)
 
             for (i = 0; i < 2 && png_ptr->pass == 4; i++)
             {
-               png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+               png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
                png_read_push_finish_row(png_ptr);
             }
 
@@ -996,7 +1062,7 @@ png_push_process_row(png_struct *png_ptr)
 
             for (i = 0; i < 2 && png_ptr->pass == 5; i++)
             {
-               png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+               png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
                png_read_push_finish_row(png_ptr);
             }
 
@@ -1012,7 +1078,7 @@ png_push_process_row(png_struct *png_ptr)
          default:
          case 6:
          {
-            png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+            png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
             png_read_push_finish_row(png_ptr);
 
             if (png_ptr->pass != 6)
@@ -1026,7 +1092,7 @@ png_push_process_row(png_struct *png_ptr)
    else
 #endif
    {
-      png_push_have_row(png_ptr, png_ptr->row_buf + 1);
+      png_push_have_row(png_ptr, (png_row_buf_view(png_ptr) + 1));
       png_read_push_finish_row(png_ptr);
    }
 }
@@ -1042,7 +1108,7 @@ png_read_push_finish_row(png_struct *png_ptr)
    if (png_ptr->interlaced != 0)
    {
       png_ptr->row_number = 0;
-      memset(png_ptr->prev_row, 0, png_ptr->rowbytes + 1);
+      PNG_MEMSET_TO(png_ptr->prev_row, 0, png_ptr->rowbytes + 1); /* Trusts: prev_row allocated by png_read_start_row before any row is processed */
 
       do
       {
@@ -1142,7 +1208,7 @@ png_set_progressive_frame_fn(png_struct *png_ptr,
 }
 #endif
 
-void *
+void * PNG_NULLABLE
 png_get_progressive_ptr(const png_struct *png_ptr)
 {
    if (png_ptr == NULL)

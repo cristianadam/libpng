@@ -472,9 +472,16 @@ typedef png_sPLT_entry **png_sPLT_entrypp;           /* [Deprecated] */
 
 typedef struct png_sPLT_struct
 {
-   char *name;               /* palette name */
+   char * PNG_NULLABLE name;               /* palette name */
    png_byte depth;           /* depth of palette samples */
-   png_sPLT_entry *entries;  /* palette entries */
+   /* NOTE: the member order below is part of the public ABI and must not be
+    * reordered, even though the Safe C __counted_by attribute is more
+    * comfortable with the count declared before the pointer (as done for
+    * png_info_def.iccp_profile / png_struct_def.read_buffer, whose structs
+    * are opaque to applications).  The front-end gate accepts the count
+    * declared after the pointer.
+    */
+   png_sPLT_entry * PNG_NULLABLE PNG_COUNTED_BY(nentries) entries;  /* palette entries */
    png_int_32 nentries;      /* number of palette entries */
 } png_sPLT_t;
 
@@ -507,14 +514,14 @@ typedef struct png_text_struct
                               0: zTXt, deflate
                               1: iTXt, none
                               2: iTXt, deflate  */
-   char *key;              /* keyword, 1-79 character description of "text" */
-   char *text;             /* comment, may be an empty string (ie "")
+   char * PNG_NULLABLE key;              /* keyword, 1-79 character description of "text" */
+   char * PNG_NULLABLE text;             /* comment, may be an empty string (ie "")
                               or a NULL pointer */
    size_t text_length;     /* length of the text string */
    size_t itxt_length;     /* length of the itxt string */
-   char *lang;             /* language code, 0-79 characters
+   char * PNG_NULLABLE lang;             /* language code, 0-79 characters
                               or a NULL pointer */
-   char *lang_key;         /* keyword translated UTF-8 string, 0 or more
+   char * PNG_NULLABLE lang_key;         /* keyword translated UTF-8 string, 0 or more
                               chars or a NULL pointer */
 } png_text;
 
@@ -565,7 +572,7 @@ typedef png_time **png_timepp;           /* [Deprecated] */
 typedef struct png_unknown_chunk_t
 {
    png_byte name[5]; /* Textual chunk name with '\0' terminator */
-   png_byte *data;   /* Data, should not be modified on read! */
+   png_byte * PNG_NULLABLE data;   /* Data, should not be modified on read! */
    size_t size;
 
    /* On write 'location' must be set using the flag values listed below.
@@ -890,13 +897,13 @@ PNG_EXPORT(int, png_sig_cmp,
    (const png_byte *sig, size_t start, size_t num_to_check));
 
 /* Allocate and initialize png_ptr struct for reading, and any other memory. */
-PNG_EXPORTA(png_struct *, png_create_read_struct,
+PNG_EXPORTA(png_struct * PNG_NULLABLE, png_create_read_struct,
    (const char *user_png_ver,
     void *error_ptr, png_error_ptr error_fn, png_error_ptr warn_fn),
    PNG_ALLOCATED);
 
 /* Allocate and initialize png_ptr struct for writing, and any other memory */
-PNG_EXPORTA(png_struct *, png_create_write_struct,
+PNG_EXPORTA(png_struct * PNG_NULLABLE, png_create_write_struct,
    (const char *user_png_ver,
     void *error_ptr, png_error_ptr error_fn, png_error_ptr warn_fn),
    PNG_ALLOCATED);
@@ -918,7 +925,7 @@ PNG_EXPORT(void, png_set_compression_buffer_size,
  * allocated by the library - the call will return NULL on a mismatch
  * indicating an ABI mismatch.
  */
-PNG_EXPORT(jmp_buf*, png_set_longjmp_fn,
+PNG_EXPORT(jmp_buf* PNG_NULLABLE, png_set_longjmp_fn,
    (png_struct *png_ptr, png_longjmp_ptr longjmp_fn, size_t jmp_buf_size));
 #  define png_jmpbuf(png_ptr) \
       (*png_set_longjmp_fn((png_ptr), longjmp, (sizeof (jmp_buf))))
@@ -944,15 +951,15 @@ PNG_EXPORTA(int, png_reset_zstream,
 
 /* New functions added in libpng-1.0.2 (not enabled by default until 1.2.0) */
 #ifdef PNG_USER_MEM_SUPPORTED
-PNG_EXPORTA(png_struct *, png_create_read_struct_2,
+PNG_EXPORTA(png_struct * PNG_NULLABLE, png_create_read_struct_2,
    (const char *user_png_ver,
     void *error_ptr, png_error_ptr error_fn, png_error_ptr warn_fn,
-    void *mem_ptr, png_malloc_ptr malloc_fn, png_free_ptr free_fn),
+    void * PNG_NULLABLE mem_ptr, png_malloc_ptr PNG_NULLABLE malloc_fn, png_free_ptr PNG_NULLABLE free_fn),
    PNG_ALLOCATED);
-PNG_EXPORTA(png_struct *, png_create_write_struct_2,
+PNG_EXPORTA(png_struct * PNG_NULLABLE, png_create_write_struct_2,
    (const char *user_png_ver,
     void *error_ptr, png_error_ptr error_fn, png_error_ptr warn_fn,
-    void *mem_ptr, png_malloc_ptr malloc_fn, png_free_ptr free_fn),
+    void * PNG_NULLABLE mem_ptr, png_malloc_ptr PNG_NULLABLE malloc_fn, png_free_ptr PNG_NULLABLE free_fn),
    PNG_ALLOCATED);
 #endif
 
@@ -963,12 +970,12 @@ PNG_EXPORT(void, png_write_sig,
 /* Write a PNG chunk - size, type, (optional) data, CRC. */
 PNG_EXPORT(void, png_write_chunk,
    (png_struct *png_ptr,
-    const png_byte *chunk_name, const png_byte *data, size_t length));
+    const png_byte * PNG_COUNTED_BY(4) chunk_name, const png_byte *data, size_t length));
 
 /* Write the start of a PNG chunk - length and chunk name. */
 PNG_EXPORT(void, png_write_chunk_start,
    (png_struct *png_ptr,
-    const png_byte *chunk_name, png_uint_32 length));
+    const png_byte * PNG_COUNTED_BY(4) chunk_name, png_uint_32 length));
 
 /* Write the data of a PNG chunk started with png_write_chunk_start(). */
 PNG_EXPORT(void, png_write_chunk_data,
@@ -980,7 +987,7 @@ PNG_EXPORT(void, png_write_chunk_end,
    (png_struct *png_ptr));
 
 /* Allocate and initialize the info structure */
-PNG_EXPORTA(png_info *, png_create_info_struct,
+PNG_EXPORTA(png_info * PNG_NULLABLE, png_create_info_struct,
    (const png_struct *png_ptr),
    PNG_ALLOCATED);
 
@@ -1585,7 +1592,7 @@ PNG_EXPORT(void, png_set_error_fn,
     void *error_ptr, png_error_ptr error_fn, png_error_ptr warning_fn));
 
 /* Return the user pointer associated with the error functions */
-PNG_EXPORT(void *, png_get_error_ptr,
+PNG_EXPORT(void * PNG_NULLABLE, png_get_error_ptr,
    (const png_struct *png_ptr));
 
 /* Replace the default data output functions with a user supplied one(s).
@@ -1609,7 +1616,7 @@ PNG_EXPORT(void, png_set_read_fn,
     void *io_ptr, png_rw_ptr read_data_fn));
 
 /* Return the user pointer associated with the I/O functions */
-PNG_EXPORT(void *, png_get_io_ptr,
+PNG_EXPORT(void * PNG_NULLABLE, png_get_io_ptr,
    (const png_struct *png_ptr));
 
 PNG_EXPORT(void, png_set_read_status_fn,
@@ -1622,9 +1629,9 @@ PNG_EXPORT(void, png_set_write_status_fn,
 /* Replace the default memory allocation functions with user supplied one(s). */
 PNG_EXPORT(void, png_set_mem_fn,
    (png_struct *png_ptr,
-    void *mem_ptr, png_malloc_ptr malloc_fn, png_free_ptr free_fn));
+    void * PNG_NULLABLE mem_ptr, png_malloc_ptr PNG_NULLABLE malloc_fn, png_free_ptr PNG_NULLABLE free_fn));
 /* Return the user pointer associated with the memory functions */
-PNG_EXPORT(void *, png_get_mem_ptr,
+PNG_EXPORT(void * PNG_NULLABLE, png_get_mem_ptr,
    (const png_struct *png_ptr));
 #endif
 
@@ -1644,7 +1651,7 @@ PNG_EXPORT(void, png_set_user_transform_info,
     void *user_transform_ptr,
     int user_transform_depth, int user_transform_channels));
 /* Return the user pointer associated with the user transform functions */
-PNG_EXPORT(void *, png_get_user_transform_ptr,
+PNG_EXPORT(void * PNG_NULLABLE, png_get_user_transform_ptr,
    (const png_struct *png_ptr));
 #endif
 
@@ -1692,7 +1699,7 @@ PNG_EXPORT(void, png_set_read_user_chunk_fn,
 #endif
 
 #ifdef PNG_USER_CHUNKS_SUPPORTED
-PNG_EXPORT(void *, png_get_user_chunk_ptr,
+PNG_EXPORT(void * PNG_NULLABLE, png_get_user_chunk_ptr,
    (const png_struct *png_ptr));
 #endif
 
@@ -1706,7 +1713,7 @@ PNG_EXPORT(void, png_set_progressive_read_fn,
     png_progressive_row_ptr row_fn, png_progressive_end_ptr end_fn));
 
 /* Returns the user pointer associated with the push read functions */
-PNG_EXPORT(void *, png_get_progressive_ptr,
+PNG_EXPORT(void * PNG_NULLABLE, png_get_progressive_ptr,
    (const png_struct *png_ptr));
 
 /* Function to be called when data becomes available */
@@ -1758,7 +1765,7 @@ PNG_EXPORTA(void *, png_malloc_warn,
 
 /* Frees a pointer allocated by png_malloc() */
 PNG_EXPORT(void, png_free,
-   (const png_struct *png_ptr, void *ptr));
+   (const png_struct *png_ptr, void * PNG_NULLABLE ptr));
 
 /* Free data that was allocated internally */
 PNG_EXPORT(void, png_free_data,
@@ -1800,7 +1807,7 @@ PNG_EXPORTA(void *, png_malloc_default,
    (const png_struct *png_ptr, size_t size),
    PNG_ALLOCATED PNG_DEPRECATED);
 PNG_EXPORTA(void, png_free_default,
-   (const png_struct *png_ptr, void *ptr),
+   (const png_struct *png_ptr, void * PNG_NULLABLE ptr),
    PNG_DEPRECATED);
 #endif
 
@@ -1885,7 +1892,7 @@ PNG_EXPORT(size_t, png_get_rowbytes,
 /* Returns row_pointers, which is an array of pointers to scanlines that was
  * returned from png_read_png().
  */
-PNG_EXPORT(png_byte **, png_get_rows,
+PNG_EXPORT(png_byte ** PNG_NULLABLE, png_get_rows,
    (const png_struct *png_ptr, const png_info *info_ptr));
 
 /* Set row_pointers, which is an array of pointers to scanlines for use
@@ -1956,7 +1963,7 @@ PNG_EXPORT(png_int_32, png_get_y_offset_microns,
 
 #ifdef PNG_READ_SUPPORTED
 /* Returns pointer to signature string read from PNG header */
-PNG_EXPORT(const png_byte *, png_get_signature,
+PNG_EXPORT(const png_byte * PNG_NULLABLE, png_get_signature,
    (const png_struct *png_ptr, const png_info *info_ptr));
 #endif
 
@@ -2080,7 +2087,7 @@ PNG_REMOVED(void, png_set_eXIf,
 
 PNG_EXPORT(png_uint_32, png_get_eXIf_1,
    (const png_struct *png_ptr, const png_info *info_ptr,
-    png_uint_32 *num_exif, png_byte **exif));
+    png_uint_32 *num_exif, png_byte * PNG_NULLABLE *exif));
 PNG_EXPORT(void, png_set_eXIf_1,
    (const png_struct *png_ptr, png_info *info_ptr,
     png_uint_32 num_exif, png_byte *exif));
@@ -2106,7 +2113,7 @@ PNG_FIXED_EXPORT(void, png_set_gAMA_fixed,
 
 #ifdef PNG_hIST_SUPPORTED
 PNG_EXPORT(png_uint_32, png_get_hIST,
-   (const png_struct *png_ptr, png_info *info_ptr, png_uint_16 **hist));
+   (const png_struct *png_ptr, png_info *info_ptr, png_uint_16 * PNG_NULLABLE *hist));
 PNG_EXPORT(void, png_set_hIST,
    (const png_struct *png_ptr, png_info *info_ptr, const png_uint_16 *hist));
 #endif
@@ -2196,8 +2203,8 @@ PNG_EXPORT(void, png_set_oFFs,
 #ifdef PNG_pCAL_SUPPORTED
 PNG_EXPORT(png_uint_32, png_get_pCAL,
    (const png_struct *png_ptr, png_info *info_ptr,
-    char **purpose, png_int_32 *X0, png_int_32 *X1,
-    int *type, int *nparams, char **units, char ***params));
+    char * PNG_NULLABLE *purpose, png_int_32 *X0, png_int_32 *X1,
+    int *type, int *nparams, char * PNG_NULLABLE *units, char ** PNG_NULLABLE *params));
 #endif
 
 #ifdef PNG_pCAL_SUPPORTED
@@ -2255,8 +2262,8 @@ PNG_EXPORT(void, png_set_sRGB_gAMA_and_cHRM,
 #ifdef PNG_iCCP_SUPPORTED
 PNG_EXPORT(png_uint_32, png_get_iCCP,
    (const png_struct *png_ptr, png_info *info_ptr,
-    char **name, int *compression_type,
-    png_byte **profile, png_uint_32 *proflen));
+    char * PNG_NULLABLE *name, int *compression_type,
+    png_byte * PNG_NULLABLE *profile, png_uint_32 *proflen));
 #endif
 
 #ifdef PNG_iCCP_SUPPORTED
@@ -2269,7 +2276,7 @@ PNG_EXPORT(void, png_set_iCCP,
 #ifdef PNG_sPLT_SUPPORTED
 PNG_EXPORT(int, png_get_sPLT,
    (const png_struct *png_ptr, png_info *info_ptr,
-    png_sPLT_t **entries));
+    png_sPLT_t * PNG_NULLABLE *entries));
 #endif
 
 #ifdef PNG_sPLT_SUPPORTED
@@ -2282,7 +2289,7 @@ PNG_EXPORT(void, png_set_sPLT,
 /* png_get_text also returns the number of text chunks in *num_text */
 PNG_EXPORT(int, png_get_text,
    (const png_struct *png_ptr, png_info *info_ptr,
-    png_text **text_ptr, int *num_text));
+    png_text * PNG_NULLABLE *text_ptr, int *num_text));
 #endif
 
 /* Note while png_set_text() will accept a structure whose text,
@@ -2313,7 +2320,7 @@ PNG_EXPORT(void, png_set_tIME,
 #ifdef PNG_tRNS_SUPPORTED
 PNG_EXPORT(png_uint_32, png_get_tRNS,
    (const png_struct *png_ptr, png_info *info_ptr,
-    png_byte **trans_alpha, int *num_trans,
+    png_byte * PNG_NULLABLE *trans_alpha, int *num_trans,
     png_color_16 **trans_color));
 #endif
 
@@ -2486,7 +2493,7 @@ PNG_EXPORT(void, png_set_unknown_chunk_location,
 
 PNG_EXPORT(int, png_get_unknown_chunks,
    (const png_struct *png_ptr, png_info *info_ptr,
-    png_unknown_chunk **entries));
+    png_unknown_chunk * PNG_NULLABLE *entries));
 #endif
 
 /* Png_free_data() will turn off the "valid" flag for anything it frees.
@@ -2734,7 +2741,7 @@ PNG_EXPORT(png_uint_32, png_get_uint_31,
 /* Place a 32-bit number into a buffer in PNG byte order (big-endian). */
 #ifdef PNG_WRITE_INT_FUNCTIONS_SUPPORTED
 PNG_EXPORT(void, png_save_uint_32,
-   (png_byte *buf, png_uint_32 i));
+   (png_byte * PNG_COUNTED_BY(4) buf, png_uint_32 i));
 #endif
 #ifdef PNG_SAVE_INT_32_SUPPORTED
 PNG_EXPORT(void, png_save_int_32,
@@ -2747,7 +2754,7 @@ PNG_EXPORT(void, png_save_int_32,
  */
 #ifdef PNG_WRITE_INT_FUNCTIONS_SUPPORTED
 PNG_EXPORT(void, png_save_uint_16,
-   (png_byte *buf, unsigned int i));
+   (png_byte * PNG_COUNTED_BY(2) buf, unsigned int i));
 /* No png_save_int_16 -- may be added if there's a real need for it. */
 #endif
 
@@ -2857,7 +2864,7 @@ typedef png_control *png_controlp;          /* [Deprecated] */
 
 typedef struct
 {
-   png_control *opaque;    /* Initialize to NULL, free with png_image_free */
+   png_control * PNG_NULLABLE opaque;    /* Initialize to NULL, free with png_image_free */
    png_uint_32  version;   /* Set to PNG_IMAGE_VERSION */
    png_uint_32  width;     /* Image width in pixels (columns) */
    png_uint_32  height;    /* Image height in pixels (rows) */

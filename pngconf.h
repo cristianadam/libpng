@@ -232,7 +232,59 @@
    * less efficient code.
    */
 #  if defined(__clang__) && defined(__has_attribute)
-   /* Clang defines both __clang__ and __GNUC__. Check __clang__ first. */
+   #ifdef __SAFE_C__
+/* Safe C: _Nullable on pointer members that may legitimately be NULL. */
+#  define PNG_NULLABLE _Nullable
+#  define PNG_COUNTED_BY(n) __counted_by(n)
+   /* PNG_COUNTED_BY on a function parameter declares a fixed-size buffer
+    * argument: n is the literal element count the API contract guarantees
+    * (e.g. the 4-byte chunk_name of png_write_chunk, the 4/2-byte buffer of
+    * png_save_uint_32/16).  For a counted struct member, n is the count
+    * field name.  The front-end gate does not verify parameter counts; the
+    * annotations encode the API contract for readers and for the ownership
+    * tier.
+    */
+#  define PNG_SINGLE __single
+#  define PNG_BIDI_INDEXABLE __bidi_indexable
+#  define PNG_NULL_TERM __null_terminated
+   /* PNG_NOESCAPE marks a parameter the callee copies but does not keep
+    * (Safe C: _Noescape); it lets callers pass a local buffer. */
+#  define PNG_NOESCAPE _Noescape
+   /* PNG_UNSAFE_INDEXABLE marks an opaque-struct parameter (png_struct */
+   /* png_info) whose fields the callee must access.  Safe C infers plain */
+   /* pointer parameters as __single (empty runtime view), which traps on */
+   /* any field access past offset 0; this annotation opts the parameter */
+   /* out of that inference.  The library never trusts the extent beyond */
+   /* the struct itself: every access is still a checked field access. */
+#  define PNG_UNSAFE_INDEXABLE __unsafe_indexable
+#  define PNG_BYTES_VIEW(s) png_bytes_view(s)
+#  /* SIMD routines use the target/SIMD support added in Safe C 0.5.27.
+ *  Keep the trust boundary at the function level, where the row and palette
+ *  buffer contracts are enforced by libpng's existing checks. */
+#  define PNG_SIMD_UNSAFE __unsafe
+#  define PNG_UNSAFE_BEGIN __unsafe {
+#  define PNG_UNSAFE_END }
+#else
+#  define PNG_NULLABLE
+#  define PNG_COUNTED_BY(n)
+#  define PNG_SINGLE
+#  define PNG_BIDI_INDEXABLE
+#  define PNG_NULL_TERM
+#  define PNG_NOESCAPE
+#  define PNG_UNSAFE_INDEXABLE
+#  define PNG_BYTES_VIEW(s) ((const png_byte *)(s))
+#  define PNG_SIMD_UNSAFE
+#  define PNG_UNSAFE_BEGIN do {
+#  define PNG_UNSAFE_END } while (0)
+#endif
+
+#ifdef __SAFE_C__
+/* Safe C: __malloc__ promises fresh memory that the checker cannot verify
+ * for these public allocators; drop the attribute (empty) under Safe C. */
+#  define PNG_ALLOCATED
+#endif
+
+/* Clang defines both __clang__ and __GNUC__. Check __clang__ first. */
 #    if !defined(PNG_USE_RESULT) && __has_attribute(__warn_unused_result__)
 #      define PNG_USE_RESULT __attribute__((__warn_unused_result__))
 #    endif

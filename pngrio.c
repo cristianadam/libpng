@@ -55,7 +55,15 @@ png_default_read_data(png_struct *png_ptr, png_byte *data, size_t length)
    /* fread() returns 0 on error, so it is OK to store this in a size_t
     * instead of an int, which is what fread() actually returns.
     */
+   #ifdef __SAFE_C__
+   /* data holds `length` bytes per the caller's contract; forge the bounded
+    * view so the hardened fread bounds-check passes. */
+   png_byte * __bidi_indexable dv;
+   PNG_UNSAFE_BEGIN dv = __unsafe_forge_bidi_indexable(png_byte *, data, length); PNG_UNSAFE_END;
+   check = fread(dv, 1, length, png_io_file(png_ptr->io_ptr));
+#else
    check = fread(data, 1, length, png_voidcast(FILE *, png_ptr->io_ptr));
+#endif
 
    if (check != length)
       png_error(png_ptr, "Read Error");

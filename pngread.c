@@ -14,6 +14,27 @@
  */
 
 #include "pngpriv.h"
+/* Safe C: declare a __bidi_indexable pointer from a void* (callback argument
+ * or display->* buffer). Trusts: the void* holds a pointer of exactly the
+ * declared type, and the buffer spans at least n elements of that type;
+ * both are set by the caller of the callback / by png_image_finish_read. */
+#ifdef __SAFE_C__
+#  define PNG_BIDI_DECL(type, name, expr, n) \
+     type * __bidi_indexable name; PNG_UNSAFE_BEGIN name = __unsafe_forge_bidi_indexable(type *, expr, ((size_t)(n) * sizeof(*((type *)0)))); PNG_UNSAFE_END; /* void* holds declared type, n = true element extent */
+#else
+#  define PNG_BIDI_DECL(type, name, expr, n) type *name = png_voidcast(type *, expr)
+#endif
+
+/* Number of elements spanned by 'height' rows with (possibly negative)
+ * stride 'step', in units of the element type the rows are viewed as.
+ * Used to forge row-buffer views over the true extent of the buffer. */
+#define PNG_ROW_BUFFER_ELEMENTS(height, step) \
+   ((size_t)(height) * (size_t)((step) < 0 ? -(step) : (step)))
+#ifndef __SAFE_C__
+/* Plain build: pngpriv.h only defines these views under __SAFE_C__. */
+#  define png_row_buf_view(png_ptr) ((png_ptr)->row_buf)
+#  define png_prev_row_view(png_ptr) ((png_ptr)->prev_row)
+#endif
 #if defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_STDIO_SUPPORTED)
 #  include <errno.h>
 #endif
@@ -27,11 +48,12 @@ png_create_read_struct,(const char *user_png_ver, void *error_ptr,
     PNG_ALLOCATED)
 {
 #ifndef PNG_USER_MEM_SUPPORTED
-   png_struct *png_ptr = png_create_png_struct(user_png_ver, error_ptr,
-        error_fn, warn_fn, NULL, NULL, NULL);
+   png_struct *png_ptr;
+   png_ptr = png_create_png_struct(user_png_ver, error_ptr,
+        error_fn, warn_fn, NULL, NULL, NULL); /* NULL mem/callbacks: default allocator */
 #else
    return png_create_read_struct_2(user_png_ver, error_ptr, error_fn,
-        warn_fn, NULL, NULL, NULL);
+        warn_fn, NULL, NULL, NULL); /* NULL mem/callbacks: default allocator (declared _Nullable) */
 }
 
 /* Alternate create PNG structure for reading, and allocate any memory
@@ -43,8 +65,9 @@ png_create_read_struct_2,(const char *user_png_ver, void *error_ptr,
     png_malloc_ptr malloc_fn, png_free_ptr free_fn),
     PNG_ALLOCATED)
 {
-   png_struct *png_ptr = png_create_png_struct(user_png_ver, error_ptr,
-       error_fn, warn_fn, mem_ptr, malloc_fn, free_fn);
+   png_struct *png_ptr;
+   png_ptr = png_create_png_struct(user_png_ver, error_ptr,
+       error_fn, warn_fn, mem_ptr, malloc_fn, free_fn); /* mem/callbacks forwarded from caller */
 #endif /* USER_MEM */
 
    if (png_ptr != NULL)
@@ -82,7 +105,7 @@ png_create_read_struct_2,(const char *user_png_ver, void *error_ptr,
        * do it itself) avoiding setting the default function if it is not
        * required.
        */
-      png_set_read_fn(png_ptr, NULL, NULL);
+      PNG_UNSAFE_BEGIN png_set_read_fn(png_ptr, NULL, NULL); PNG_UNSAFE_END; /* NULL callbacks/args: no user callbacks, default handling */
    }
 
    return png_ptr;
@@ -322,12 +345,21 @@ png_do_read_intrapixel(png_row_info *row_info, png_byte *row)
    if (
        (row_info->color_type & PNG_COLOR_MASK_COLOR) != 0)
    {
+#ifdef __SAFE_C__
+      png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+      png_byte *rrow = row;
+#endif
       int bytes_per_pixel;
       png_uint_32 row_width = row_info->width;
 
       if (row_info->bit_depth == 8)
       {
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable rp;
+#else
          png_byte *rp;
+#endif
          png_uint_32 i;
 
          if (row_info->color_type == PNG_COLOR_TYPE_RGB)
@@ -339,7 +371,7 @@ png_do_read_intrapixel(png_row_info *row_info, png_byte *row)
          else
             return;
 
-         for (i = 0, rp = row; i < row_width; i++, rp += bytes_per_pixel)
+         for (i = 0, rp = rrow; i < row_width; i++, rp += bytes_per_pixel)
          {
             *(rp) = (png_byte)((256 + *rp + *(rp + 1)) & 0xff);
             *(rp+2) = (png_byte)((256 + *(rp + 2) + *(rp + 1)) & 0xff);
@@ -347,7 +379,11 @@ png_do_read_intrapixel(png_row_info *row_info, png_byte *row)
       }
       else if (row_info->bit_depth == 16)
       {
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable rp;
+#else
          png_byte *rp;
+#endif
          png_uint_32 i;
 
          if (row_info->color_type == PNG_COLOR_TYPE_RGB)
@@ -359,7 +395,7 @@ png_do_read_intrapixel(png_row_info *row_info, png_byte *row)
          else
             return;
 
-         for (i = 0, rp = row; i < row_width; i++, rp += bytes_per_pixel)
+         for (i = 0, rp = rrow; i < row_width; i++, rp += bytes_per_pixel)
          {
             png_uint_32 s0   = (png_uint_32)(*(rp    ) << 8) | *(rp + 1);
             png_uint_32 s1   = (png_uint_32)(*(rp + 2) << 8) | *(rp + 3);
@@ -535,32 +571,36 @@ png_read_row(png_struct *png_ptr, png_byte *row, png_byte *dsp_row)
    if ((png_ptr->mode & PNG_HAVE_IDAT) == 0)
       png_error(png_ptr, "Invalid attempt to read row data");
 
-   /* Fill the row with IDAT data: */
+   /* Fill the row with IDAT data:  row_buf and prev_row are allocated by
+    * png_read_start_row before any row is read, so they are nonnull here. */
+   PNG_UNSAFE_BEGIN
    png_ptr->row_buf[0]=255; /* to force error if no data was found */
    png_read_IDAT_data(png_ptr, png_ptr->row_buf, row_info.rowbytes + 1);
 
    if (png_ptr->row_buf[0] > PNG_FILTER_VALUE_NONE)
    {
       if (png_ptr->row_buf[0] < PNG_FILTER_VALUE_LAST)
-         png_read_filter_row(png_ptr, &row_info, png_ptr->row_buf + 1,
-             png_ptr->prev_row + 1, png_ptr->row_buf[0]);
+         png_read_filter_row(png_ptr, &row_info, (png_row_buf_view(png_ptr) + 1),
+             (png_prev_row_view(png_ptr) + 1), png_row_buf_view(png_ptr)[0]);
       else
          png_error(png_ptr, "bad adaptive filter value");
    }
+   PNG_UNSAFE_END;
 
    /* libpng 1.5.6: the following line was copying png_ptr->rowbytes before
     * 1.5.6, while the buffer really is this big in current versions of libpng
     * it may not be in the future, so this was changed just to copy the
     * interlaced count:
     */
-   memcpy(png_ptr->prev_row, png_ptr->row_buf, row_info.rowbytes + 1);
+   /* prev_row and row_buf are allocated by png_read_start_row. */
+   PNG_MEMCPY_TO(png_ptr->prev_row, png_ptr->row_buf, row_info.rowbytes + 1); /* Trusts: both row buffers allocated by png_read_start_row */
 
 #ifdef PNG_MNG_FEATURES_SUPPORTED
    if ((png_ptr->mng_features_permitted & PNG_FLAG_MNG_FILTER_64) != 0 &&
        (png_ptr->filter_type == PNG_INTRAPIXEL_DIFFERENCING))
    {
       /* Intrapixel differencing */
-      png_do_read_intrapixel(&row_info, png_ptr->row_buf + 1);
+      png_do_read_intrapixel(&row_info, (png_row_buf_view(png_ptr) + 1));
    }
 #endif
 
@@ -590,7 +630,7 @@ png_read_row(png_struct *png_ptr, png_byte *row, png_byte *dsp_row)
       (png_ptr->transformations & PNG_INTERLACE) != 0)
    {
       if (png_ptr->pass < 6)
-         png_do_read_interlace(&row_info, png_ptr->row_buf + 1, png_ptr->pass,
+         png_do_read_interlace(&row_info, (png_row_buf_view(png_ptr) + 1), png_ptr->pass,
              png_ptr->transformations);
 
       if (dsp_row != NULL)
@@ -646,16 +686,33 @@ png_read_rows(png_struct *png_ptr, png_byte **row,
     png_byte **display_row, png_uint_32 num_rows)
 {
    png_uint_32 i;
+#ifdef __SAFE_C__
+   png_byte ** __bidi_indexable rp = NULL;
+   png_byte ** __bidi_indexable dp = NULL;
+#else
    png_byte **rp;
    png_byte **dp;
+#endif
 
    png_debug(1, "in png_read_rows");
 
    if (png_ptr == NULL)
       return;
 
+#ifdef __SAFE_C__
+   /* Forge only after the NULL check: forging a NULL pointer with a count
+    * would record a nonsensical view.  The caller guarantees num_rows row
+    * pointers when both are non-NULL.
+    */
+   if (row != NULL && display_row != NULL)
+   {
+      PNG_UNSAFE_BEGIN rp = __unsafe_forge_bidi_indexable(png_byte **,  row, ((size_t)(((size_t)(num_rows))) * sizeof(*((png_byte **)0)))); PNG_UNSAFE_END;
+      PNG_UNSAFE_BEGIN dp = __unsafe_forge_bidi_indexable(png_byte **,  display_row, ((size_t)(((size_t)(num_rows))) * sizeof(*((png_byte **)0)))); PNG_UNSAFE_END;
+   }
+#else
    rp = row;
    dp = display_row;
+#endif
    if (rp != NULL && dp != NULL)
       for (i = 0; i < num_rows; i++)
       {
@@ -701,7 +758,11 @@ png_read_image(png_struct *png_ptr, png_byte **image)
 {
    png_uint_32 i, image_height;
    int pass, j;
+#ifdef __SAFE_C__
+   png_byte ** __bidi_indexable rp;
+#else
    png_byte **rp;
+#endif
 
    png_debug(1, "in png_read_image");
 
@@ -747,7 +808,11 @@ png_read_image(png_struct *png_ptr, png_byte **image)
 
    for (j = 0; j < pass; j++)
    {
+#ifdef __SAFE_C__
+      PNG_UNSAFE_BEGIN rp = __unsafe_forge_bidi_indexable(png_byte **,  image, ((size_t)(((size_t)(image_height))) * sizeof(*((png_byte **)0)))); PNG_UNSAFE_END; /* caller guarantees image_height row pointers */
+#else
       rp = image;
+#endif
       for (i = 0; i < image_height; i++)
       {
          png_read_row(png_ptr, *rp, NULL);
@@ -865,6 +930,7 @@ png_read_destroy(png_struct *png_ptr)
    png_ptr->big_prev_row = NULL;
    png_free(png_ptr, png_ptr->read_buffer);
    png_ptr->read_buffer = NULL;
+   png_ptr->read_buffer_size = 0; /* keep the counted_by count in step with the NULL pointer */
 
 #ifdef PNG_READ_QUANTIZE_SUPPORTED
    png_free(png_ptr, png_ptr->palette_lookup);
@@ -893,6 +959,7 @@ png_read_destroy(png_struct *png_ptr)
 #ifdef PNG_PROGRESSIVE_READ_SUPPORTED
    png_free(png_ptr, png_ptr->save_buffer);
    png_ptr->save_buffer = NULL;
+   png_ptr->save_buffer_max = 0; /* keep the counted_by count in step with the NULL pointer */
 #endif
 
 #if defined(PNG_STORE_UNKNOWN_CHUNKS_SUPPORTED) && \
@@ -940,7 +1007,7 @@ png_destroy_read_struct(png_struct **png_ptr_ptr, png_info **info_ptr_ptr,
    png_destroy_info_struct(png_ptr, end_info_ptr_ptr);
    png_destroy_info_struct(png_ptr, info_ptr_ptr);
 
-   *png_ptr_ptr = NULL;
+   PNG_UNSAFE_BEGIN *png_ptr_ptr = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
    png_read_destroy(png_ptr);
    png_destroy_png_struct(png_ptr);
 }
@@ -1139,6 +1206,24 @@ png_read_png(png_struct *png_ptr, png_info *info_ptr,
    {
       png_uint_32 iptr;
 
+#ifdef __SAFE_C__
+      PNG_UNSAFE_BEGIN info_ptr->row_pointers = png_voidcast(png_byte **, png_malloc(png_ptr,
+          info_ptr->height * (sizeof (png_byte *)))); PNG_UNSAFE_END; /* fresh allocation, height entries */
+      { png_byte ** __bidi_indexable rp_view;
+        /* Forge the fresh allocation as bytes, then cast to the element type
+         * (the skill's rule: a fresh allocation forges cleanly only as bytes;
+         * a multi-byte element type trips the runtime forge bounds check).
+         */
+        PNG_UNSAFE_BEGIN rp_view = (png_byte * __single * __bidi_indexable)
+            __unsafe_forge_bidi_indexable(void *, info_ptr->row_pointers,
+            (size_t)info_ptr->height * sizeof (png_byte *)); PNG_UNSAFE_END; /* height entries allocated above */
+        for (iptr=0; iptr<info_ptr->height; iptr++)
+           PNG_UNSAFE_BEGIN rp_view[iptr] = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
+        info_ptr->free_me |= PNG_FREE_ROWS;
+        for (iptr = 0; iptr < info_ptr->height; iptr++)
+           rp_view[iptr] = png_alloc_bytes(png_malloc(png_ptr, info_ptr->rowbytes));
+      }
+#else
       info_ptr->row_pointers = png_voidcast(png_byte **, png_malloc(png_ptr,
           info_ptr->height * (sizeof (png_byte *))));
 
@@ -1150,9 +1235,11 @@ png_read_png(png_struct *png_ptr, png_info *info_ptr,
       for (iptr = 0; iptr < info_ptr->height; iptr++)
          info_ptr->row_pointers[iptr] = png_voidcast(png_byte *,
              png_malloc(png_ptr, info_ptr->rowbytes));
+#endif
    }
 
-   png_read_image(png_ptr, info_ptr->row_pointers);
+   /* row_pointers is nonnull when the image rows are valid. */
+   PNG_UNSAFE_BEGIN png_read_image(png_ptr, info_ptr->row_pointers); PNG_UNSAFE_END;
    info_ptr->valid |= PNG_INFO_IDAT;
 
    /* Read rest of file, and get additional chunks in info_ptr - REQUIRED */
@@ -1222,8 +1309,13 @@ png_image_read_init(png_image *image)
 {
    if (image->opaque == NULL)
    {
+#ifdef __SAFE_C__
+      png_struct *png_ptr; PNG_UNSAFE_BEGIN png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, image,
+          png_safe_error, png_safe_warning); PNG_UNSAFE_END; /* error_ptr holds this png_image* (png_safe_error casts it back) */
+#else
       png_struct *png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, image,
           png_safe_error, png_safe_warning);
+#endif
 
       /* And set the rest of the structure to NULL to ensure that the various
        * fields are consistent.
@@ -1237,8 +1329,13 @@ png_image_read_init(png_image *image)
 
          if (info_ptr != NULL)
          {
+#ifdef __SAFE_C__
+            png_control * PNG_SINGLE control; PNG_UNSAFE_BEGIN control = png_voidcast(png_control *,
+                png_malloc_warn(png_ptr, (sizeof *control))); PNG_UNSAFE_END; /* fresh allocation of one png_control */
+#else
             png_control *control = png_voidcast(png_control *,
                 png_malloc_warn(png_ptr, (sizeof *control)));
+#endif
 
             if (control != NULL)
             {
@@ -1253,10 +1350,18 @@ png_image_read_init(png_image *image)
             }
 
             /* Error clean up */
-            png_destroy_info_struct(png_ptr, &info_ptr);
+#ifdef __SAFE_C__
+            { struct { png_info * __single slot; } info_slot; info_slot.slot = info_ptr; PNG_UNSAFE_BEGIN png_destroy_info_struct(png_ptr, &info_slot.slot); PNG_UNSAFE_END; } /* &slot is a single local slot */
+#else
+            PNG_UNSAFE_BEGIN png_destroy_info_struct(png_ptr, &info_ptr); PNG_UNSAFE_END; /* &info_ptr is a single local slot */
+#endif
          }
 
-         png_destroy_read_struct(&png_ptr, NULL, NULL);
+#ifdef __SAFE_C__
+         { struct { png_struct * __single slot; } png_slot; png_slot.slot = png_ptr; PNG_UNSAFE_BEGIN png_destroy_read_struct(&png_slot.slot, NULL, NULL); PNG_UNSAFE_END; } /* &slot is a single local slot */
+#else
+         PNG_UNSAFE_BEGIN png_destroy_read_struct(&png_ptr, NULL, NULL); PNG_UNSAFE_END; /* &png_ptr is a single local slot */
+#endif
       }
 
       return png_image_error(image, "png_image_read: out of memory");
@@ -1368,9 +1473,11 @@ png_image_is_not_sRGB(const png_struct *png_ptr)
 static int
 png_image_read_header(void *argument)
 {
-   png_image *image = png_voidcast(png_image *, argument);
-   png_struct *png_ptr = image->opaque->png_ptr;
-   png_info *info_ptr = image->opaque->info_ptr;
+   PNG_BIDI_DECL(png_image, image, argument, 1);
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
 
 #ifdef PNG_BENIGN_ERRORS_SUPPORTED
    png_set_benign_errors(png_ptr, 1/*warn*/);
@@ -1439,8 +1546,8 @@ png_image_begin_read_from_stdio(png_image *image, FILE *file)
              * than this and we haven't changed the standard IO functions so
              * this saves a 'safe' function.
              */
-            image->opaque->png_ptr->io_ptr = file;
-            return png_safe_execute(image, png_image_read_header, image);
+            PNG_UNSAFE_BEGIN image->opaque->png_ptr->io_ptr = file; PNG_UNSAFE_END; /* io_ptr holds a FILE* or png_image* for stdio/memory readers */
+            PNG_UNSAFE_BEGIN return png_safe_execute(image, png_image_read_header, image); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
          }
       }
 
@@ -1469,9 +1576,9 @@ png_image_begin_read_from_file(png_image *image, const char *file_name)
          {
             if (png_image_read_init(image) != 0)
             {
-               image->opaque->png_ptr->io_ptr = fp;
-               image->opaque->owned_file = 1;
-               return png_safe_execute(image, png_image_read_header, image);
+               PNG_UNSAFE_BEGIN image->opaque->png_ptr->io_ptr = fp; PNG_UNSAFE_END; /* io_ptr holds a FILE* or png_image* for stdio/memory readers */
+               PNG_UNSAFE_BEGIN image->opaque->owned_file = 1; PNG_UNSAFE_END; /* opaque set by the simplified read API */
+               PNG_UNSAFE_BEGIN return png_safe_execute(image, png_image_read_header, image); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
             }
 
             /* Clean up: just the opened file. */
@@ -1479,7 +1586,9 @@ png_image_begin_read_from_file(png_image *image, const char *file_name)
          }
 
          else
-            return png_image_error(image, strerror(errno));
+            return png_image_error_errno(image,
+                "png_image_begin_read_from_file: cannot open file",
+                (unsigned long)/*SAFE*/errno);
       }
 
       else
@@ -1500,19 +1609,19 @@ png_image_memory_read(png_struct *png_ptr, png_byte *out, size_t need)
 {
    if (png_ptr != NULL)
    {
-      png_image *image = png_voidcast(png_image *, png_ptr->io_ptr);
+      PNG_BIDI_DECL(png_image, image, png_ptr->io_ptr, 1);
       if (image != NULL)
       {
          png_control *cp = image->opaque;
          if (cp != NULL)
          {
-            const png_byte *memory = cp->memory;
+            PNG_BIDI_DECL(const png_byte, memory, cp->memory, cp->size);
             size_t size = cp->size;
 
             if (memory != NULL && size >= need)
             {
-               memcpy(out, memory, need);
-               cp->memory = memory + need;
+               PNG_MEMCPY_TO(out, memory, need); /* Trusts: out holds need bytes (caller contract), memory is a bounded view of need+ bytes */
+               PNG_UNSAFE_BEGIN cp->memory = memory + need; PNG_UNSAFE_END; /* advance by need <= remaining size, checked above */
                cp->size = size - need;
                return;
             }
@@ -1538,12 +1647,12 @@ int png_image_begin_read_from_memory(png_image *image,
              * store it into io_ptr.  Again do this in-place to avoid calling a
              * libpng function that requires error handling.
              */
-            image->opaque->memory = png_voidcast(const png_byte *, memory);
-            image->opaque->size = size;
-            image->opaque->png_ptr->io_ptr = image;
-            image->opaque->png_ptr->read_data_fn = png_image_memory_read;
+            PNG_UNSAFE_BEGIN image->opaque->memory = png_voidcast(const png_byte *, memory); PNG_UNSAFE_END; /* caller-supplied memory buffer */
+            PNG_UNSAFE_BEGIN image->opaque->size = size; PNG_UNSAFE_END; /* opaque set by the simplified read API */
+            PNG_UNSAFE_BEGIN image->opaque->png_ptr->io_ptr = image; PNG_UNSAFE_END; /* io_ptr holds a FILE* or png_image* for stdio/memory readers */
+            PNG_UNSAFE_BEGIN image->opaque->png_ptr->read_data_fn = png_image_memory_read; PNG_UNSAFE_END; /* opaque set by the simplified read API */
 
-            return png_safe_execute(image, png_image_read_header, image);
+            PNG_UNSAFE_BEGIN return png_safe_execute(image, png_image_read_header, image); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
          }
       }
 
@@ -1596,8 +1705,8 @@ png_image_skip_unused_chunks(png_struct *png_ptr)
        /* Ignore unknown chunks and all other chunks except for the
         * IHDR, PLTE, tRNS, IDAT, and IEND chunks.
         */
-       png_set_keep_unknown_chunks(png_ptr, PNG_HANDLE_CHUNK_NEVER,
-           NULL, -1);
+       PNG_UNSAFE_BEGIN png_set_keep_unknown_chunks(png_ptr, PNG_HANDLE_CHUNK_NEVER,
+           NULL, -1); PNG_UNSAFE_END; /* NULL callbacks/args: no user callbacks, default handling */
 
        /* But do not ignore image data handling chunks */
        png_set_keep_unknown_chunks(png_ptr, PNG_HANDLE_CHUNK_AS_DEFAULT,
@@ -1620,7 +1729,9 @@ png_image_skip_unused_chunks(png_struct *png_ptr)
 static void
 set_file_encoding(png_image_read_control *display)
 {
-   png_struct *png_ptr = display->image->opaque->png_ptr;
+   png_struct *png_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = display->image->opaque->png_ptr; PNG_UNSAFE_END;
    png_fixed_point g = png_resolve_file_gamma(png_ptr);
 
    /* PNGv3: the result may be 0 however the 'default_gamma' should have been
@@ -1676,8 +1787,8 @@ decode_gamma(png_image_read_control *display, png_uint_32 value, int encoding)
 
 #ifdef __GNUC__
       default:
-         png_error(display->image->opaque->png_ptr,
-             "unexpected encoding (internal error)");
+         PNG_UNSAFE_BEGIN png_error(display->image->opaque->png_ptr,
+             "unexpected encoding (internal error)"); PNG_UNSAFE_END; /* opaque set by the simplified read API */
 #endif
    }
 
@@ -1733,7 +1844,7 @@ png_create_colormap_entry(png_image_read_control *display,
        (red != green || green != blue);
 
    if (ip > 255)
-      png_error(image->opaque->png_ptr, "color-map index out of range");
+      PNG_UNSAFE_BEGIN png_error(image->opaque->png_ptr, "color-map index out of range"); PNG_UNSAFE_END; /* opaque set by the simplified read API */
 
    /* Update the cache with whether the file gamma is significantly different
     * from sRGB.
@@ -1833,7 +1944,7 @@ png_create_colormap_entry(png_image_read_control *display,
    }
 
    if (encoding != output_encoding)
-      png_error(image->opaque->png_ptr, "bad encoding (internal error)");
+      PNG_UNSAFE_BEGIN png_error(image->opaque->png_ptr, "bad encoding (internal error)"); PNG_UNSAFE_END; /* opaque set by the simplified read API */
 
    /* Store the value. */
    {
@@ -1851,7 +1962,8 @@ png_create_colormap_entry(png_image_read_control *display,
 
       if (output_encoding == P_LINEAR)
       {
-         png_uint_16 *entry = png_voidcast(png_uint_16 *, display->colormap);
+         PNG_BIDI_DECL(png_uint_16, entry, display->colormap,
+            PNG_IMAGE_COLORMAP_SIZE(*image) / sizeof (png_uint_16));
 
          entry += ip * PNG_IMAGE_SAMPLE_CHANNELS(image->format);
 
@@ -1906,7 +2018,8 @@ png_create_colormap_entry(png_image_read_control *display,
 
       else /* output encoding is P_sRGB */
       {
-         png_byte *entry = png_voidcast(png_byte *, display->colormap);
+         PNG_BIDI_DECL(png_byte, entry, display->colormap,
+            PNG_IMAGE_COLORMAP_SIZE(*image));
 
          entry += ip * PNG_IMAGE_SAMPLE_CHANNELS(image->format);
 
@@ -2052,24 +2165,25 @@ make_rgb_colormap(png_image_read_control *display)
 static int
 png_image_read_colormap(void *argument)
 {
-   png_image_read_control *display =
-      png_voidcast(png_image_read_control*, argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
 
-   png_struct *png_ptr = image->opaque->png_ptr;
+   png_struct *png_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; PNG_UNSAFE_END;
    png_uint_32 output_format = image->format;
    int output_encoding = (output_format & PNG_FORMAT_FLAG_LINEAR) != 0 ?
       P_LINEAR : P_sRGB;
 
-   unsigned int cmap_entries;
-   unsigned int output_processing;        /* Output processing option */
+   unsigned int cmap_entries = 0;
+   unsigned int output_processing = 0;        /* Output processing option */
    unsigned int data_encoding = P_NOTSET; /* Encoding libpng must produce */
 
    /* Background information; the background color and the index of this color
     * in the color-map if it exists (else 256).
     */
    unsigned int background_index = 256;
-   png_uint_32 back_r, back_g, back_b;
+   png_uint_32 back_r = 0, back_g = 0, back_b = 0;
 
    /* Flags to accumulate things that need to be done to the input. */
    int expand_tRNS = 0;
@@ -2695,11 +2809,18 @@ png_image_read_colormap(void *argument)
                    * match, add the new one and set this as the background
                    * index.
                    */
+#ifdef __SAFE_C__
+                  const png_byte * __bidi_indexable cmap_bytes; PNG_UNSAFE_BEGIN cmap_bytes = __unsafe_forge_bidi_indexable(const png_byte *, display->colormap, (size_t)cmap_entries * sample_size); PNG_UNSAFE_END; /* Trusts: colormap holds cmap_entries samples of sample_size bytes each (caller/libpng contract) */
+                  if (memcmp(cmap_bytes + sample_size * cmap_entries,
+                      cmap_bytes + sample_size * PNG_RGB_INDEX(r,g,b),
+                     sample_size) != 0)
+#else
                   if (memcmp((const png_byte *)display->colormap +
                       sample_size * cmap_entries,
                       (const png_byte *)display->colormap +
                           sample_size * PNG_RGB_INDEX(r,g,b),
                      sample_size) != 0)
+#endif
                   {
                      /* The background color must be added. */
                      background_index = cmap_entries++;
@@ -2769,7 +2890,11 @@ png_image_read_colormap(void *argument)
          {
             unsigned int num_trans = png_ptr->num_trans;
             const png_byte *trans = num_trans > 0 ? png_ptr->trans_alpha : NULL;
+#ifdef __SAFE_C__
+            const png_color * __bidi_indexable colormap; PNG_UNSAFE_BEGIN colormap = __unsafe_forge_bidi_indexable(const png_color *,  png_ptr->palette, ((size_t)(((size_t)(256))) * sizeof(*((const png_color *)0)))); PNG_UNSAFE_END; /* palette has at most 256 entries */
+#else
             const png_color *colormap = png_ptr->palette;
+#endif
             int do_background = trans != NULL &&
                (output_format & PNG_FORMAT_FLAG_ALPHA) == 0;
             unsigned int i;
@@ -2816,7 +2941,7 @@ png_image_read_colormap(void *argument)
                else
                   png_create_colormap_entry(display, i, colormap[i].red,
                       colormap[i].green, colormap[i].blue,
-                      i < num_trans ? trans[i] : 255U, P_FILE/*8-bit*/);
+                      (trans != NULL && i < num_trans) ? trans[i] : 255U, P_FILE/*8-bit*/);
             }
 
             /* The PNG data may have indices packed in fewer than 8 bits, it
@@ -2905,11 +3030,13 @@ png_image_read_colormap(void *argument)
 static int
 png_image_read_and_map(void *argument)
 {
-   png_image_read_control *display = png_voidcast(png_image_read_control*,
-       argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
-   int passes;
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
+   int passes = 0;
 
    /* Called when the libpng data must be transformed into the color-mapped
     * form.  There is a local row buffer in display->local and this routine must
@@ -2933,8 +3060,9 @@ png_image_read_and_map(void *argument)
       png_uint_32 height = image->height;
       png_uint_32 width = image->width;
       int proc = display->colormap_processing;
-      png_byte *first_row = png_voidcast(png_byte *, display->first_row);
       ptrdiff_t row_step = display->row_step;
+      PNG_BIDI_DECL(png_byte, first_row, display->first_row,
+         PNG_ROW_BUFFER_ELEMENTS(height, row_step));
       int pass;
 
       for (pass = 0; pass < passes; ++pass)
@@ -2963,7 +3091,8 @@ png_image_read_and_map(void *argument)
 
          for (; y<height; y += stepy)
          {
-            png_byte *inrow = png_voidcast(png_byte *, display->local_row);
+            PNG_BIDI_DECL(png_byte, inrow, display->local_row,
+               png_get_rowbytes(png_ptr, info_ptr));
             png_byte *outrow = first_row + y * row_step;
             png_byte *row_end = outrow + width;
 
@@ -3094,12 +3223,13 @@ png_image_read_and_map(void *argument)
 static int
 png_image_read_colormapped(void *argument)
 {
-   png_image_read_control *display = png_voidcast(png_image_read_control*,
-       argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
    png_control *control = image->opaque;
-   png_struct *png_ptr = control->png_ptr;
-   png_info *info_ptr = control->info_ptr;
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* control (image->opaque) is set by the simplified read API. */
+   PNG_UNSAFE_BEGIN png_ptr = control->png_ptr; info_ptr = control->info_ptr; PNG_UNSAFE_END;
 
    int passes = 0; /* As a flag */
 
@@ -3172,7 +3302,7 @@ png_image_read_colormapped(void *argument)
     * size libpng requires and call the relevant processing routine safely.
     */
    {
-      void *first_row = display->buffer;
+      void * PNG_SINGLE first_row = display->buffer;
       ptrdiff_t row_step = display->row_stride;
 
       /* The following adjustment is to ensure that calculations are correct,
@@ -3180,9 +3310,10 @@ png_image_read_colormapped(void *argument)
        */
       if (row_step < 0)
       {
-         char *ptr = png_voidcast(char*, first_row);
+         PNG_BIDI_DECL(char, ptr, first_row,
+            PNG_ROW_BUFFER_ELEMENTS(image->height, row_step));
          ptr += (image->height-1) * (-row_step);
-         first_row = png_voidcast(void *, ptr);
+         PNG_UNSAFE_BEGIN first_row = png_voidcast(void *, ptr); PNG_UNSAFE_END; /* void* holds declared type, set by caller */
       }
 
       display->first_row = first_row;
@@ -3192,11 +3323,11 @@ png_image_read_colormapped(void *argument)
    if (passes == 0)
    {
       int result;
-      void *row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
+      void * PNG_SINGLE row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
 
       display->local_row = row;
-      result = png_safe_execute(image, png_image_read_and_map, display);
-      display->local_row = NULL;
+      PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_image_read_and_map, display); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
+      PNG_UNSAFE_BEGIN display->local_row = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       png_free(png_ptr, row);
 
       return result;
@@ -3209,7 +3340,8 @@ png_image_read_colormapped(void *argument)
       while (--passes >= 0)
       {
          png_uint_32 y = image->height;
-         png_byte *row = png_voidcast(png_byte *, display->first_row);
+         PNG_BIDI_DECL(png_byte, row, display->first_row,
+            PNG_ROW_BUFFER_ELEMENTS(image->height, row_step));
 
          for (; y > 0; --y)
          {
@@ -3226,16 +3358,18 @@ png_image_read_colormapped(void *argument)
 static int
 png_image_read_direct_scaled(void *argument)
 {
-   png_image_read_control *display = png_voidcast(png_image_read_control*,
-       argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
-   png_info *info_ptr = image->opaque->info_ptr;
-   png_byte *local_row = png_voidcast(png_byte *, display->local_row);
-   png_byte *first_row = png_voidcast(png_byte *, display->first_row);
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
    ptrdiff_t row_step = display->row_step;
    size_t row_bytes = png_get_rowbytes(png_ptr, info_ptr);
-   int passes, pass;
+   PNG_BIDI_DECL(png_byte, local_row, display->local_row, row_bytes);
+   PNG_BIDI_DECL(png_byte, first_row, display->first_row,
+      PNG_ROW_BUFFER_ELEMENTS(image->height, row_step));
+   int passes = 0, pass = 0;
 
    /* Handle interlacing. */
    switch (png_ptr->interlaced)
@@ -3288,11 +3422,13 @@ png_image_read_direct_scaled(void *argument)
 static int
 png_image_read_composite(void *argument)
 {
-   png_image_read_control *display = png_voidcast(png_image_read_control*,
-       argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
-   int passes;
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
+   int passes = 0;
 
    switch (png_ptr->interlaced)
    {
@@ -3344,14 +3480,23 @@ png_image_read_composite(void *argument)
 
          for (; y<height; y += stepy)
          {
-            png_byte *inrow = png_voidcast(png_byte *, display->local_row);
+            PNG_BIDI_DECL(png_byte, inrow, display->local_row,
+               png_get_rowbytes(png_ptr, info_ptr));
+#ifdef __SAFE_C__
+            png_byte * __bidi_indexable outrow;
+#else
             png_byte *outrow;
+#endif
             png_byte *row_end;
 
             /* Read the row, which is packed: */
             png_read_row(png_ptr, inrow, NULL);
 
-            outrow = png_voidcast(png_byte *, display->first_row);
+#ifdef __SAFE_C__
+            PNG_UNSAFE_BEGIN outrow = __unsafe_forge_bidi_indexable(png_byte *, display->first_row, PNG_ROW_BUFFER_ELEMENTS(height, row_step)); PNG_UNSAFE_END; /* first_row spans height rows of |row_step| bytes, set by caller */
+#else
+            outrow = (png_byte *)(display->first_row);
+#endif
             outrow += y * row_step;
             row_end = outrow + width * channels;
 
@@ -3440,14 +3585,15 @@ png_image_read_composite(void *argument)
 static int
 png_image_read_background(void *argument)
 {
-   png_image_read_control *display = png_voidcast(png_image_read_control*,
-       argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
-   png_info *info_ptr = image->opaque->info_ptr;
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
    png_uint_32 height = image->height;
    png_uint_32 width = image->width;
-   int pass, passes;
+   int pass = 0, passes = 0;
 
    /* Double check the convoluted logic below.  We expect to get here with
     * libpng doing rgb to gray and gamma correction but background processing
@@ -3496,8 +3642,9 @@ png_image_read_background(void *argument)
           * Unlike the code above ALPHA_OPTIMIZED has *not* been done.
           */
          {
-            png_byte *first_row = png_voidcast(png_byte *, display->first_row);
             ptrdiff_t row_step = display->row_step;
+            PNG_BIDI_DECL(png_byte, first_row, display->first_row,
+               PNG_ROW_BUFFER_ELEMENTS(height, row_step));
 
             for (pass = 0; pass < passes; ++pass)
             {
@@ -3527,8 +3674,8 @@ png_image_read_background(void *argument)
                {
                   for (; y<height; y += stepy)
                   {
-                     png_byte *inrow = png_voidcast(png_byte *,
-                         display->local_row);
+                     PNG_BIDI_DECL(png_byte, inrow, display->local_row,
+               png_get_rowbytes(png_ptr, info_ptr));
                      png_byte *outrow = first_row + y * row_step;
                      png_byte *row_end = outrow + width;
 
@@ -3572,8 +3719,8 @@ png_image_read_background(void *argument)
 
                   for (; y<height; y += stepy)
                   {
-                     png_byte *inrow = png_voidcast(png_byte *,
-                         display->local_row);
+                     PNG_BIDI_DECL(png_byte, inrow, display->local_row,
+               png_get_rowbytes(png_ptr, info_ptr));
                      png_byte *outrow = first_row + y * row_step;
                      png_byte *row_end = outrow + width;
 
@@ -3617,12 +3764,12 @@ png_image_read_background(void *argument)
           * handles the alpha-first option.
           */
          {
-            png_uint_16 *first_row = png_voidcast(png_uint_16 *,
-                display->first_row);
             /* The division by two is safe because the caller passed in a
              * stride which was multiplied by 2 (below) to get row_step.
              */
             ptrdiff_t row_step = display->row_step / 2;
+            PNG_BIDI_DECL(png_uint_16, first_row, display->first_row,
+               PNG_ROW_BUFFER_ELEMENTS(height, row_step));
             unsigned int preserve_alpha = (image->format &
                 PNG_FORMAT_FLAG_ALPHA) != 0;
             unsigned int outchannels = 1U+preserve_alpha;
@@ -3663,14 +3810,21 @@ png_image_read_background(void *argument)
 
                for (; y<height; y += stepy)
                {
+#ifdef __SAFE_C__
+                  const png_uint_16 * __bidi_indexable inrow;
+#else
                   const png_uint_16 *inrow;
+#endif
                   png_uint_16 *outrow = first_row + y * row_step;
                   png_uint_16 *row_end = outrow + width * outchannels;
 
                   /* Read the row, which is packed: */
-                  png_read_row(png_ptr, png_voidcast(png_byte *,
-                      display->local_row), NULL);
-                  inrow = png_voidcast(const png_uint_16 *, display->local_row);
+                  PNG_UNSAFE_BEGIN png_read_row(png_ptr, png_voidcast(png_byte *, display->local_row), NULL); PNG_UNSAFE_END; /* void* holds png_byte* row, set by caller */
+#ifdef __SAFE_C__
+                  PNG_UNSAFE_BEGIN inrow = __unsafe_forge_bidi_indexable(const png_uint_16 *,  display->local_row, ((size_t)(((size_t)((size_t)width * outchannels))) * sizeof(*((const png_uint_16 *)0)))); PNG_UNSAFE_END; /* local_row holds one row of width pixels, outchannels 16-bit components each */
+#else
+                  inrow = (const png_uint_16 *)(display->local_row);
+#endif
 
                   /* Now do the pre-multiplication on each pixel in this row.
                    */
@@ -3717,11 +3871,12 @@ png_image_read_background(void *argument)
 static int
 png_image_read_direct(void *argument)
 {
-   png_image_read_control *display = png_voidcast(png_image_read_control*,
-       argument);
+   PNG_BIDI_DECL(png_image_read_control, display, argument, 1);
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
-   png_info *info_ptr = image->opaque->info_ptr;
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified read API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
 
    png_uint_32 format = image->format;
    int linear = (format & PNG_FORMAT_FLAG_LINEAR) != 0;
@@ -4100,7 +4255,7 @@ png_image_read_direct(void *argument)
     * display acts as a flag.
     */
    {
-      void *first_row = display->buffer;
+      void * PNG_SINGLE first_row = display->buffer;
       ptrdiff_t row_step = display->row_stride;
 
       if (linear != 0)
@@ -4111,9 +4266,10 @@ png_image_read_direct(void *argument)
        */
       if (row_step < 0)
       {
-         char *ptr = png_voidcast(char*, first_row);
+         PNG_BIDI_DECL(char, ptr, first_row,
+            PNG_ROW_BUFFER_ELEMENTS(image->height, row_step));
          ptr += (image->height - 1) * (-row_step);
-         first_row = png_voidcast(void *, ptr);
+         PNG_UNSAFE_BEGIN first_row = png_voidcast(void *, ptr); PNG_UNSAFE_END; /* void* holds declared type, set by caller */
       }
 
       display->first_row = first_row;
@@ -4123,11 +4279,11 @@ png_image_read_direct(void *argument)
    if (do_local_compose != 0)
    {
       int result;
-      void *row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
+      void * PNG_SINGLE row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
 
       display->local_row = row;
-      result = png_safe_execute(image, png_image_read_composite, display);
-      display->local_row = NULL;
+      PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_image_read_composite, display); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
+      PNG_UNSAFE_BEGIN display->local_row = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       png_free(png_ptr, row);
 
       return result;
@@ -4136,11 +4292,11 @@ png_image_read_direct(void *argument)
    else if (do_local_background == 2)
    {
       int result;
-      void *row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
+      void * PNG_SINGLE row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
 
       display->local_row = row;
-      result = png_safe_execute(image, png_image_read_background, display);
-      display->local_row = NULL;
+      PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_image_read_background, display); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
+      PNG_UNSAFE_BEGIN display->local_row = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       png_free(png_ptr, row);
 
       return result;
@@ -4154,11 +4310,11 @@ png_image_read_direct(void *argument)
        * occur if png_combine_row wrote 16-bit data directly to the user buffer.
        */
       int result;
-      void *row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
+      void * PNG_SINGLE row = png_malloc(png_ptr, png_get_rowbytes(png_ptr, info_ptr));
 
       display->local_row = row;
-      result = png_safe_execute(image, png_image_read_direct_scaled, display);
-      display->local_row = NULL;
+      PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_image_read_direct_scaled, display); PNG_UNSAFE_END; /* callback arg holds png_image or png_image_read_control, set by caller */
+      PNG_UNSAFE_BEGIN display->local_row = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       png_free(png_ptr, row);
 
       return result;
@@ -4171,7 +4327,8 @@ png_image_read_direct(void *argument)
       while (--passes >= 0)
       {
          png_uint_32 y = image->height;
-         png_byte *row = png_voidcast(png_byte *, display->first_row);
+         PNG_BIDI_DECL(png_byte, row, display->first_row,
+            PNG_ROW_BUFFER_ELEMENTS(image->height, row_step));
 
          for (; y > 0; --y)
          {
@@ -4249,22 +4406,26 @@ png_image_finish_read(png_image *image, const png_color *background,
                   display.row_stride = row_stride;
                   display.colormap = colormap;
                   display.background = background;
-                  display.local_row = NULL;
+                  PNG_UNSAFE_BEGIN display.local_row = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
 
                   /* Choose the correct 'end' routine; for the color-map case
                    * all the setup has already been done.
                    */
                   if ((image->format & PNG_FORMAT_FLAG_COLORMAP) != 0)
-                     result =
+                  {
+                     PNG_UNSAFE_BEGIN result =
                          png_safe_execute(image,
                              png_image_read_colormap, &display) &&
                              png_safe_execute(image,
-                             png_image_read_colormapped, &display);
+                             png_image_read_colormapped, &display); PNG_UNSAFE_END; /* callback arg holds png_image_read_control, set by caller */
+                  }
 
                   else
-                     result =
+                  {
+                     PNG_UNSAFE_BEGIN result =
                         png_safe_execute(image,
-                            png_image_read_direct, &display);
+                            png_image_read_direct, &display); PNG_UNSAFE_END; /* callback arg holds png_image_read_control, set by caller */
+                  }
 
                   png_image_free(image);
                   return result;

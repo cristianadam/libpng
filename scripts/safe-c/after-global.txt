@@ -1,0 +1,16 @@
+png.c front-end:0 ownership:196
+pngerror.c front-end:0 ownership:154
+pngget.c front-end:0 ownership:172
+pngmem.c front-end:0 ownership:154
+pngpread.c front-end:0 ownership:161
+pngread.c front-end:0 ownership:215
+pngrio.c front-end:0 ownership:140
+pngrtran.c front-end:0 ownership:160
+pngrutil.c front-end:0 ownership:188
+pngset.c front-end:0 ownership:229
+pngsimd.c front-end:0 ownership:140
+pngtrans.c front-end:0 ownership:139
+pngwrite.c front-end:0 ownership:193
+pngwio.c front-end:0 ownership:140
+pngwtran.c front-end:0 ownership:139
+pngwutil.c front-end:0 ownership:173

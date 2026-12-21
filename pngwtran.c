@@ -24,6 +24,11 @@ static void
 png_do_pack(png_row_info *row_info, png_byte *row, png_uint_32 bit_depth)
 {
    png_debug(1, "in png_do_pack");
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    if (row_info->bit_depth == 8 &&
       row_info->channels == 1)
@@ -37,8 +42,8 @@ png_do_pack(png_row_info *row_info, png_byte *row, png_uint_32 bit_depth)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            sp = row;
-            dp = row;
+            sp = rrow;
+            dp = rrow;
             mask = 0x80;
             v = 0;
 
@@ -75,8 +80,8 @@ png_do_pack(png_row_info *row_info, png_byte *row, png_uint_32 bit_depth)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            sp = row;
-            dp = row;
+            sp = rrow;
+            dp = rrow;
             shift = 6;
             v = 0;
 
@@ -115,8 +120,8 @@ png_do_pack(png_row_info *row_info, png_byte *row, png_uint_32 bit_depth)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            sp = row;
-            dp = row;
+            sp = rrow;
+            dp = rrow;
             shift = 4;
             v = 0;
 
@@ -172,6 +177,11 @@ png_do_shift(png_row_info *row_info, png_byte *row,
     const png_color_8 *bit_depth)
 {
    png_debug(1, "in png_do_shift");
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    if (row_info->color_type != PNG_COLOR_TYPE_PALETTE)
    {
@@ -210,7 +220,11 @@ png_do_shift(png_row_info *row_info, png_byte *row,
       /* With low row depths, could only be grayscale, so one channel */
       if (row_info->bit_depth < 8)
       {
-         png_byte *bp = row;
+         #ifdef __SAFE_C__
+         png_byte * __bidi_indexable bp = rrow;
+#else
+         png_byte *bp = rrow;
+#endif
          size_t i;
          unsigned int mask;
          size_t row_bytes = row_info->rowbytes;
@@ -247,7 +261,11 @@ png_do_shift(png_row_info *row_info, png_byte *row,
 
       else if (row_info->bit_depth == 8)
       {
-         png_byte *bp = row;
+         #ifdef __SAFE_C__
+         png_byte * __bidi_indexable bp = rrow;
+#else
+         png_byte *bp = rrow;
+#endif
          png_uint_32 i;
          png_uint_32 istop = channels * row_info->width;
 
@@ -275,11 +293,15 @@ png_do_shift(png_row_info *row_info, png_byte *row,
 
       else
       {
+         #ifdef __SAFE_C__
+         png_byte * __bidi_indexable bp;
+#else
          png_byte *bp;
+#endif
          png_uint_32 i;
          png_uint_32 istop = channels * row_info->width;
 
-         for (bp = row, i = 0; i < istop; i++)
+         for (bp = rrow, i = 0; i < istop; i++)
          {
             unsigned int c = i%channels;
             int j;
@@ -309,6 +331,11 @@ static void
 png_do_write_swap_alpha(png_row_info *row_info, png_byte *row)
 {
    png_debug(1, "in png_do_write_swap_alpha");
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    {
       if (row_info->color_type == PNG_COLOR_TYPE_RGB_ALPHA)
@@ -320,7 +347,7 @@ png_do_write_swap_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                png_byte save = *(sp++);
                *(dp++) = *(sp++);
@@ -338,7 +365,7 @@ png_do_write_swap_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                png_byte save[2];
                save[0] = *(sp++);
@@ -365,7 +392,7 @@ png_do_write_swap_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                png_byte save = *(sp++);
                *(dp++) = *(sp++);
@@ -381,7 +408,7 @@ png_do_write_swap_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                png_byte save[2];
                save[0] = *(sp++);
@@ -403,6 +430,11 @@ static void
 png_do_write_invert_alpha(png_row_info *row_info, png_byte *row)
 {
    png_debug(1, "in png_do_write_invert_alpha");
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+#else
+   png_byte *rrow = row;
+#endif
 
    {
       if (row_info->color_type == PNG_COLOR_TYPE_RGB_ALPHA)
@@ -414,7 +446,7 @@ png_do_write_invert_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                /* Does nothing
                *(dp++) = *(sp++);
@@ -434,7 +466,7 @@ png_do_write_invert_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                /* Does nothing
                *(dp++) = *(sp++);
@@ -461,7 +493,7 @@ png_do_write_invert_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                *(dp++) = *(sp++);
                *(dp++) = (png_byte)(255 - *(sp++));
@@ -476,7 +508,7 @@ png_do_write_invert_alpha(png_row_info *row_info, png_byte *row)
             png_uint_32 i;
             png_uint_32 row_width = row_info->width;
 
-            for (i = 0, sp = dp = row; i < row_width; i++)
+            for (i = 0, sp = dp = rrow; i < row_width; i++)
             {
                /* Does nothing
                *(dp++) = *(sp++);
@@ -517,57 +549,57 @@ png_do_write_transformations(png_struct *png_ptr, png_row_info *row_info)
                 /*  png_byte bit_depth;      bit depth of samples */
                 /*  png_byte channels;       number of channels (1-4) */
                 /*  png_byte pixel_depth;    bits per pixel (depth*channels) */
-             png_ptr->row_buf + 1);      /* start of pixel data for row */
+             (png_row_buf_view(png_ptr) + 1));      /* start of pixel data for row */
 #endif
 
 #ifdef PNG_WRITE_FILLER_SUPPORTED
    if ((png_ptr->transformations & PNG_FILLER) != 0)
-      png_do_strip_channel(row_info, png_ptr->row_buf + 1,
+      png_do_strip_channel(row_info, (png_row_buf_view(png_ptr) + 1),
           !(png_ptr->flags & PNG_FLAG_FILLER_AFTER));
 #endif
 
 #ifdef PNG_WRITE_PACKSWAP_SUPPORTED
    if ((png_ptr->transformations & PNG_PACKSWAP) != 0)
-      png_do_packswap(row_info, png_ptr->row_buf + 1);
+      png_do_packswap(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_WRITE_PACK_SUPPORTED
    if ((png_ptr->transformations & PNG_PACK) != 0)
-      png_do_pack(row_info, png_ptr->row_buf + 1,
+      png_do_pack(row_info, (png_row_buf_view(png_ptr) + 1),
           (png_uint_32)png_ptr->bit_depth);
 #endif
 
 #ifdef PNG_WRITE_SWAP_SUPPORTED
 #  ifdef PNG_16BIT_SUPPORTED
    if ((png_ptr->transformations & PNG_SWAP_BYTES) != 0)
-      png_do_swap(row_info, png_ptr->row_buf + 1);
+      png_do_swap(row_info, (png_row_buf_view(png_ptr) + 1));
 #  endif
 #endif
 
 #ifdef PNG_WRITE_SHIFT_SUPPORTED
    if ((png_ptr->transformations & PNG_SHIFT) != 0)
-      png_do_shift(row_info, png_ptr->row_buf + 1,
+      png_do_shift(row_info, (png_row_buf_view(png_ptr) + 1),
            &(png_ptr->shift));
 #endif
 
 #ifdef PNG_WRITE_SWAP_ALPHA_SUPPORTED
    if ((png_ptr->transformations & PNG_SWAP_ALPHA) != 0)
-      png_do_write_swap_alpha(row_info, png_ptr->row_buf + 1);
+      png_do_write_swap_alpha(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_WRITE_INVERT_ALPHA_SUPPORTED
    if ((png_ptr->transformations & PNG_INVERT_ALPHA) != 0)
-      png_do_write_invert_alpha(row_info, png_ptr->row_buf + 1);
+      png_do_write_invert_alpha(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_WRITE_BGR_SUPPORTED
    if ((png_ptr->transformations & PNG_BGR) != 0)
-      png_do_bgr(row_info, png_ptr->row_buf + 1);
+      png_do_bgr(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_WRITE_INVERT_SUPPORTED
    if ((png_ptr->transformations & PNG_INVERT_MONO) != 0)
-      png_do_invert(row_info, png_ptr->row_buf + 1);
+      png_do_invert(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 }
 #endif /* WRITE_TRANSFORMS */

@@ -17,6 +17,22 @@
 
 #include "pngpriv.h"
 
+/* The forged-view helpers (forge_bytes/forge_cbytes/forge_u16/forge_color/
+ * forge_ccolor/forge_u16pp, gamma16_row) live in pngpriv.h next to the other
+ * sanctioned view helpers.  forge_dsortpp and png_memcpy_palette stay
+ * file-local: the former forges this file's local png_dsort type, the latter
+ * would warn in every translation unit if it lived in pngpriv.h. */
+#ifdef __SAFE_C__
+/* Palette copy: trusts both palettes have at least n entries (callers use
+ * PNG_MAX_PALETTE_LENGTH or num_palette).  PNG_MEMCPY_TO forges bounded
+ * byte views of both sides: the hardened libc checks the runtime view of
+ * every memcpy argument, and plain pointers (struct fields, fresh
+ * allocations) carry no view. */
+static void png_memcpy_palette(void * PNG_NULLABLE dst, const void * PNG_NULLABLE src, size_t n) { PNG_MEMCPY_TO(dst, src, n); }
+#else
+#define png_memcpy_palette(dst, src, n) memcpy(dst, src, n)
+#endif
+
 #ifdef PNG_READ_SUPPORTED
 
 /* Set the action on getting a CRC error for an ancillary or critical chunk. */
@@ -466,12 +482,29 @@ typedef struct png_dsort_struct
    png_byte right;
 } png_dsort;
 
+#ifdef __SAFE_C__
+/* Forge the fresh allocation as bytes, then cast to the element type (the
+ * skill's rule: a fresh allocation forges cleanly only as bytes; a multi-byte
+ * element type trips the runtime forge bounds check). */
+static png_dsort ** __bidi_indexable forge_dsortpp(const void *p, size_t n) { __unsafe { return (png_dsort * __single * __bidi_indexable)__unsafe_forge_bidi_indexable(void *, p, n * sizeof (png_dsort *)); } }
+#else
+static png_dsort **forge_dsortpp(const void *p, size_t n) { (void)n; return (png_dsort **)p; }
+#endif
 void
 png_set_quantize(png_struct *png_ptr, png_color *palette,
     int num_palette, int maximum_colors, const png_uint_16 *histogram,
     int full_quantize)
 {
    png_debug(1, "in png_set_quantize");
+   /* Forged views: trusts palette has num_palette entries and histogram
+    * (when non-NULL) has PNG_MAX_PALETTE_LENGTH entries, per API contract. */
+#ifdef __SAFE_C__
+   png_color * __bidi_indexable pal = forge_color(palette, num_palette);
+   const png_uint_16 * __bidi_indexable hist = forge_u16(histogram, PNG_MAX_PALETTE_LENGTH);
+#else
+   png_color *pal = palette;
+   const png_uint_16 *hist = histogram;
+#endif
 
    if (png_rtran_ok(png_ptr, 0) == 0)
       return;
@@ -509,10 +542,16 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
        */
       png_free(png_ptr, png_ptr->quantize_index);
       png_ptr->quantize_index = NULL;
-      png_ptr->quantize_index = (png_byte *)png_malloc(png_ptr,
-          PNG_MAX_PALETTE_LENGTH);
+      /* Trusts: png_malloc aborts (png_error) on failure, so result is non-NULL. */
+      PNG_UNSAFE_BEGIN png_ptr->quantize_index = png_alloc_bytes(png_malloc(png_ptr,
+          PNG_MAX_PALETTE_LENGTH)); PNG_UNSAFE_END;
+#ifdef __SAFE_C__
+      png_byte * __bidi_indexable qi = forge_bytes(png_ptr->quantize_index, PNG_MAX_PALETTE_LENGTH);
+#else
+      png_byte *qi = png_ptr->quantize_index;
+#endif
       for (i = 0; i < PNG_MAX_PALETTE_LENGTH; i++)
-         png_ptr->quantize_index[i] = (png_byte)i;
+         qi[i] = (png_byte)i;
    }
 
    if (num_palette > maximum_colors)
@@ -527,7 +566,11 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
          int i, j;
 
          /* Initialize the local array to sort colors. */
+         #ifdef __SAFE_C__
+         quantize_sort = forge_bytes(png_malloc(png_ptr, (size_t)num_palette), (size_t)num_palette);
+#else
          quantize_sort = (png_byte *)png_malloc(png_ptr, (size_t)num_palette);
+#endif
          for (i = 0; i < num_palette; i++)
             quantize_sort[i] = (png_byte)i;
 
@@ -545,8 +588,8 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
             done = 1;
             for (j = 0; j < i; j++)
             {
-               if (histogram[quantize_sort[j]]
-                   < histogram[quantize_sort[j + 1]])
+               if (hist[quantize_sort[j]]
+                   < hist[quantize_sort[j + 1]])
                {
                   png_byte t;
 
@@ -577,7 +620,7 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                      j--;
                   while ((int)quantize_sort[j] >= maximum_colors);
 
-                  palette[i] = palette[j];
+                  pal[i] = pal[j];
                }
             }
          }
@@ -588,6 +631,11 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
             /* Move all the used colors inside the max limit, and
              * develop a translation table.
              */
+#ifdef __SAFE_C__
+            png_byte * __bidi_indexable qi = forge_bytes(png_ptr->quantize_index, PNG_MAX_PALETTE_LENGTH);
+#else
+            png_byte *qi = png_ptr->quantize_index;
+#endif
             for (i = 0; i < maximum_colors; i++)
             {
                /* Only move the colors we need to */
@@ -599,30 +647,30 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                      j--;
                   while ((int)quantize_sort[j] >= maximum_colors);
 
-                  tmp_color = palette[j];
-                  palette[j] = palette[i];
-                  palette[i] = tmp_color;
+                  tmp_color = pal[j];
+                  pal[j] = pal[i];
+                  pal[i] = tmp_color;
                   /* Indicate where the color went */
-                  png_ptr->quantize_index[j] = (png_byte)i;
-                  png_ptr->quantize_index[i] = (png_byte)j;
+                  qi[j] = (png_byte)i;
+                  qi[i] = (png_byte)j;
                }
             }
 
             /* Find closest color for those colors we are not using */
             for (i = 0; i < num_palette; i++)
             {
-               if ((int)png_ptr->quantize_index[i] >= maximum_colors)
+               if ((int)qi[i] >= maximum_colors)
                {
                   int min_d, k, min_k, d_index;
 
                   /* Find the closest color to one we threw out */
-                  d_index = png_ptr->quantize_index[i];
-                  min_d = PNG_COLOR_DIST(palette[d_index], palette[0]);
+                  d_index = qi[i];
+                  min_d = PNG_COLOR_DIST(pal[d_index], pal[0]);
                   for (k = 1, min_k = 0; k < maximum_colors; k++)
                   {
                      int d;
 
-                     d = PNG_COLOR_DIST(palette[d_index], palette[k]);
+                     d = PNG_COLOR_DIST(pal[d_index], pal[k]);
 
                      if (d < min_d)
                      {
@@ -631,7 +679,7 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                      }
                   }
                   /* Point to closest color */
-                  png_ptr->quantize_index[i] = (png_byte)min_k;
+                  qi[i] = (png_byte)min_k;
                }
             }
          }
@@ -656,19 +704,28 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
          t = NULL;
 
          /* Initialize palette index arrays */
-         png_ptr->index_to_palette = (png_byte *)png_malloc(png_ptr,
-             (size_t)num_palette);
-         png_ptr->palette_to_index = (png_byte *)png_malloc(png_ptr,
-             (size_t)num_palette);
+         png_ptr->index_to_palette = png_alloc_bytes(png_malloc(png_ptr,
+             (size_t)num_palette));
+         png_ptr->palette_to_index = png_alloc_bytes(png_malloc(png_ptr,
+             (size_t)num_palette));
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable itp = forge_bytes(png_ptr->index_to_palette, (size_t)num_palette);
+         png_byte * __bidi_indexable pti = forge_bytes(png_ptr->palette_to_index, (size_t)num_palette);
+         png_byte * __bidi_indexable qi = forge_bytes(png_ptr->quantize_index, PNG_MAX_PALETTE_LENGTH);
+#else
+         png_byte *itp = png_ptr->index_to_palette;
+         png_byte *pti = png_ptr->palette_to_index;
+         png_byte *qi = png_ptr->quantize_index;
+#endif
 
          /* Initialize the sort array */
          for (i = 0; i < num_palette; i++)
          {
-            png_ptr->index_to_palette[i] = (png_byte)i;
-            png_ptr->palette_to_index[i] = (png_byte)i;
+            itp[i] = (png_byte)i;
+            pti[i] = (png_byte)i;
          }
 
-         hash = (png_dsort **)png_calloc(png_ptr, 769 * (sizeof (png_dsort *)));
+         hash = forge_dsortpp(png_calloc(png_ptr, 769 * (sizeof (png_dsort *))), 769);
 
          num_new_palette = num_palette;
 
@@ -692,21 +749,22 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                {
                   int d;
 
-                  d = PNG_COLOR_DIST(palette[i], palette[j]);
+                  d = PNG_COLOR_DIST(pal[i], pal[j]);
 
                   if (d <= max_d)
                   {
 
-                     t = (png_dsort *)png_malloc_warn(png_ptr,
-                         sizeof (png_dsort));
+                     /* Trusts: png_malloc_warn returns fresh heap memory of sizeof(png_dsort). */
+                     PNG_UNSAFE_BEGIN t = (png_dsort *)png_malloc_warn(png_ptr,
+                         sizeof (png_dsort)); PNG_UNSAFE_END;
 
                      if (t == NULL)
                          break;
 
                      t->next = hash[d];
-                     t->left = png_ptr->palette_to_index[i];
-                     t->right = png_ptr->palette_to_index[j];
-                     hash[d] = t;
+                     t->left = pti[i];
+                     t->right = pti[j];
+                     /* Trusts: t may be NULL (png_malloc_warn); loop breaks on NULL below. */ PNG_UNSAFE_BEGIN hash[d] = t; PNG_UNSAFE_END;
                   }
                }
                if (t == NULL)
@@ -722,9 +780,9 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
 
                   for (p = hash[i]; p; p = p->next)
                   {
-                     if ((int)png_ptr->index_to_palette[p->left]
+                     if ((int)itp[p->left]
                          < num_new_palette &&
-                         (int)png_ptr->index_to_palette[p->right]
+                         (int)itp[p->right]
                          < num_new_palette)
                      {
                         int j, next_j;
@@ -741,36 +799,35 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                         }
 
                         num_new_palette--;
-                        palette[png_ptr->index_to_palette[j]]
-                            = palette[num_new_palette];
+                        pal[itp[j]]
+                            = pal[num_new_palette];
                         if (full_quantize == 0)
                         {
                            int k;
 
                            for (k = 0; k < num_palette; k++)
                            {
-                              if (png_ptr->quantize_index[k] ==
-                                  png_ptr->index_to_palette[j])
-                                 png_ptr->quantize_index[k] =
-                                     png_ptr->index_to_palette[next_j];
+                              if (qi[k] ==
+                                  itp[j])
+                                 qi[k] =
+                                     itp[next_j];
 
-                              if ((int)png_ptr->quantize_index[k] ==
+                              if ((int)qi[k] ==
                                   num_new_palette)
-                                 png_ptr->quantize_index[k] =
-                                     png_ptr->index_to_palette[j];
+                                 qi[k] =
+                                     itp[j];
                            }
                         }
 
-                        png_ptr->index_to_palette[png_ptr->palette_to_index
-                            [num_new_palette]] = png_ptr->index_to_palette[j];
+                        itp[pti[num_new_palette]] = itp[j];
 
-                        png_ptr->palette_to_index[png_ptr->index_to_palette[j]]
-                            = png_ptr->palette_to_index[num_new_palette];
+                        pti[itp[j]]
+                            = pti[num_new_palette];
 
-                        png_ptr->index_to_palette[j] =
+                        itp[j] =
                             (png_byte)num_new_palette;
 
-                        png_ptr->palette_to_index[num_new_palette] =
+                        pti[num_new_palette] =
                             (png_byte)j;
                      }
                      if (num_new_palette <= maximum_colors)
@@ -789,17 +846,18 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                   while (p)
                   {
                      t = p->next;
-                     png_free(png_ptr, p);
+                     PNG_UNSAFE_BEGIN png_free(png_ptr, p); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
                      p = t;
                   }
                }
-               hash[i] = 0;
+               PNG_UNSAFE_BEGIN hash[i] = 0; PNG_UNSAFE_END; /* legitimate NULL reset after freeing nodes */
             }
             max_d += 96;
          }
-         png_free(png_ptr, hash);
+         PNG_UNSAFE_BEGIN png_free(png_ptr, hash); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
          png_free(png_ptr, png_ptr->palette_to_index);
          png_free(png_ptr, png_ptr->index_to_palette);
+         /* Trusts: legitimate NULL reset after freeing, per original code. */
          png_ptr->palette_to_index = NULL;
          png_ptr->index_to_palette = NULL;
       }
@@ -810,9 +868,9 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
       /* Allocate an owned copy rather than aliasing the caller's pointer,
        * so that png_read_destroy can free png_ptr->palette unconditionally.
        */
-      png_ptr->palette = png_voidcast(png_colorp, png_calloc(png_ptr,
+      png_ptr->palette = png_alloc_color(png_calloc(png_ptr,
           PNG_MAX_PALETTE_LENGTH * (sizeof (png_color))));
-      memcpy(png_ptr->palette, palette, (unsigned int)num_palette *
+      png_memcpy_palette(png_ptr->palette, palette, (unsigned int)num_palette *
           (sizeof (png_color)));
    }
    png_ptr->num_palette = (png_uint_16)num_palette;
@@ -828,17 +886,23 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
       int num_blue = (1 << PNG_QUANTIZE_BLUE_BITS);
       size_t num_entries = ((size_t)1 << total_bits);
 
-      png_ptr->palette_lookup = (png_byte *)png_calloc(png_ptr, num_entries);
+      png_ptr->palette_lookup = png_alloc_bytes(png_calloc(png_ptr, num_entries));
 
+      #ifdef __SAFE_C__
+      distance = forge_bytes(png_malloc(png_ptr, num_entries), num_entries);
+      png_byte * __bidi_indexable pl = forge_bytes(png_ptr->palette_lookup, num_entries);
+#else
       distance = (png_byte *)png_malloc(png_ptr, num_entries);
+      png_byte *pl = png_ptr->palette_lookup;
+#endif
       memset(distance, 0xff, num_entries);
 
       for (i = 0; i < num_palette; i++)
       {
          int ir, ig, ib;
-         int r = (palette[i].red >> (8 - PNG_QUANTIZE_RED_BITS));
-         int g = (palette[i].green >> (8 - PNG_QUANTIZE_GREEN_BITS));
-         int b = (palette[i].blue >> (8 - PNG_QUANTIZE_BLUE_BITS));
+         int r = (pal[i].red >> (8 - PNG_QUANTIZE_RED_BITS));
+         int g = (pal[i].green >> (8 - PNG_QUANTIZE_GREEN_BITS));
+         int b = (pal[i].blue >> (8 - PNG_QUANTIZE_BLUE_BITS));
 
          for (ir = 0; ir < num_red; ir++)
          {
@@ -866,7 +930,7 @@ png_set_quantize(png_struct *png_ptr, png_color *palette,
                   if (d < (int)distance[d_index])
                   {
                      distance[d_index] = (png_byte)d;
-                     png_ptr->palette_lookup[d_index] = (png_byte)i;
+                     pl[d_index] = (png_byte)i;
                   }
                }
             }
@@ -1176,6 +1240,13 @@ png_init_palette_transformations(png_struct *png_ptr)
     */
    int input_has_alpha = 0;
    int input_has_transparency = 0;
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable ta = forge_bytes(png_ptr->trans_alpha, png_ptr->num_trans);
+   png_color * __bidi_indexable pal = forge_color(png_ptr->palette, png_ptr->num_palette);
+#else
+   png_byte *ta = png_ptr->trans_alpha;
+   png_color *pal = png_ptr->palette;
+#endif
 
    if (png_ptr->num_trans > 0)
    {
@@ -1184,9 +1255,9 @@ png_init_palette_transformations(png_struct *png_ptr)
       /* Ignore if all the entries are opaque (unlikely!) */
       for (i=0; i<png_ptr->num_trans; ++i)
       {
-         if (png_ptr->trans_alpha[i] == 255)
+         if (ta[i] == 255)
             continue;
-         else if (png_ptr->trans_alpha[i] == 0)
+         else if (ta[i] == 0)
             input_has_transparency = 1;
          else
          {
@@ -1225,11 +1296,11 @@ png_init_palette_transformations(png_struct *png_ptr)
    {
       {
          png_ptr->background.red   =
-             png_ptr->palette[png_ptr->background.index].red;
+             pal[png_ptr->background.index].red;
          png_ptr->background.green =
-             png_ptr->palette[png_ptr->background.index].green;
+             pal[png_ptr->background.index].green;
          png_ptr->background.blue  =
-             png_ptr->palette[png_ptr->background.index].blue;
+             pal[png_ptr->background.index].blue;
 
 #ifdef PNG_READ_INVERT_ALPHA_SUPPORTED
          if ((png_ptr->transformations & PNG_INVERT_ALPHA) != 0)
@@ -1242,8 +1313,8 @@ png_init_palette_transformations(png_struct *png_ptr)
                int i, istop = png_ptr->num_trans;
 
                for (i = 0; i < istop; i++)
-                  png_ptr->trans_alpha[i] =
-                      (png_byte)(255 - png_ptr->trans_alpha[i]);
+                  ta[i] =
+                      (png_byte)(255 - ta[i]);
             }
          }
 #endif /* READ_INVERT_ALPHA */
@@ -1694,19 +1765,34 @@ png_init_read_transformations(png_struct *png_ptr)
              * entries - see the checking code at the start of this function.
              */
             png_color back, back_1;
+            #ifdef __SAFE_C__
+            png_color * __bidi_indexable palette = forge_color(png_ptr->palette, png_ptr->num_palette);
+            #else
             png_color *palette = png_ptr->palette;
+            #endif
+            #ifdef __SAFE_C__
+            const png_byte * __bidi_indexable gamma_table = forge_cbytes(png_ptr->gamma_table, 256);
+            const png_byte * __bidi_indexable gamma_to_1 = forge_cbytes(png_ptr->gamma_to_1, 256);
+            const png_byte * __bidi_indexable gamma_from_1 = forge_cbytes(png_ptr->gamma_from_1, 256);
+            png_byte * __bidi_indexable trans_alpha = forge_bytes(png_ptr->trans_alpha, png_ptr->num_trans);
+            #else
+            const png_byte *gamma_table = png_ptr->gamma_table;
+            const png_byte *gamma_to_1 = png_ptr->gamma_to_1;
+            const png_byte *gamma_from_1 = png_ptr->gamma_from_1;
+            png_byte *trans_alpha = png_ptr->trans_alpha;
+            #endif
             int num_palette = png_ptr->num_palette;
             int i;
             if (png_ptr->background_gamma_type == PNG_BACKGROUND_GAMMA_FILE)
             {
 
-               back.red = png_ptr->gamma_table[png_ptr->background.red];
-               back.green = png_ptr->gamma_table[png_ptr->background.green];
-               back.blue = png_ptr->gamma_table[png_ptr->background.blue];
+               back.red = gamma_table[png_ptr->background.red];
+               back.green = gamma_table[png_ptr->background.green];
+               back.blue = gamma_table[png_ptr->background.blue];
 
-               back_1.red = png_ptr->gamma_to_1[png_ptr->background.red];
-               back_1.green = png_ptr->gamma_to_1[png_ptr->background.green];
-               back_1.blue = png_ptr->gamma_to_1[png_ptr->background.blue];
+               back_1.red = gamma_to_1[png_ptr->background.red];
+               back_1.green = gamma_to_1[png_ptr->background.green];
+               back_1.blue = gamma_to_1[png_ptr->background.blue];
             }
             else
             {
@@ -1774,13 +1860,13 @@ png_init_read_transformations(png_struct *png_ptr)
             for (i = 0; i < num_palette; i++)
             {
                if (i < (int)png_ptr->num_trans &&
-                   png_ptr->trans_alpha[i] != 0xff)
+                   trans_alpha[i] != 0xff)
                {
-                  if (png_ptr->trans_alpha[i] == 0)
+                  if (trans_alpha[i] == 0)
                   {
                      palette[i] = back;
                   }
-                  else /* if (png_ptr->trans_alpha[i] != 0xff) */
+                  else /* if (trans_alpha[i] != 0xff) */
                   {
                      if ((png_ptr->flags & PNG_FLAG_OPTIMIZE_ALPHA) != 0)
                      {
@@ -1789,20 +1875,20 @@ png_init_read_transformations(png_struct *png_ptr)
                          */
                         png_uint_32 component;
 
-                        component = png_ptr->gamma_to_1[palette[i].red];
+                        component = gamma_to_1[palette[i].red];
                         component =
-                            (component * png_ptr->trans_alpha[i] + 128) / 255;
-                        palette[i].red = png_ptr->gamma_from_1[component];
+                            (component * trans_alpha[i] + 128) / 255;
+                        palette[i].red = gamma_from_1[component];
 
-                        component = png_ptr->gamma_to_1[palette[i].green];
+                        component = gamma_to_1[palette[i].green];
                         component =
-                            (component * png_ptr->trans_alpha[i] + 128) / 255;
-                        palette[i].green = png_ptr->gamma_from_1[component];
+                            (component * trans_alpha[i] + 128) / 255;
+                        palette[i].green = gamma_from_1[component];
 
-                        component = png_ptr->gamma_to_1[palette[i].blue];
+                        component = gamma_to_1[palette[i].blue];
                         component =
-                            (component * png_ptr->trans_alpha[i] + 128) / 255;
-                        palette[i].blue = png_ptr->gamma_from_1[component];
+                            (component * trans_alpha[i] + 128) / 255;
+                        palette[i].blue = gamma_from_1[component];
                      }
                      else
                      {
@@ -1812,28 +1898,28 @@ png_init_read_transformations(png_struct *png_ptr)
                          */
                         png_byte v, w;
 
-                        v = png_ptr->gamma_to_1[palette[i].red];
+                        v = gamma_to_1[palette[i].red];
                         png_composite(w, v,
-                            png_ptr->trans_alpha[i], back_1.red);
-                        palette[i].red = png_ptr->gamma_from_1[w];
+                            trans_alpha[i], back_1.red);
+                        palette[i].red = gamma_from_1[w];
 
-                        v = png_ptr->gamma_to_1[palette[i].green];
+                        v = gamma_to_1[palette[i].green];
                         png_composite(w, v,
-                            png_ptr->trans_alpha[i], back_1.green);
-                        palette[i].green = png_ptr->gamma_from_1[w];
+                            trans_alpha[i], back_1.green);
+                        palette[i].green = gamma_from_1[w];
 
-                        v = png_ptr->gamma_to_1[palette[i].blue];
+                        v = gamma_to_1[palette[i].blue];
                         png_composite(w, v,
-                            png_ptr->trans_alpha[i], back_1.blue);
-                        palette[i].blue = png_ptr->gamma_from_1[w];
+                            trans_alpha[i], back_1.blue);
+                        palette[i].blue = gamma_from_1[w];
                      }
                   }
                }
                else
                {
-                  palette[i].red = png_ptr->gamma_table[palette[i].red];
-                  palette[i].green = png_ptr->gamma_table[palette[i].green];
-                  palette[i].blue = png_ptr->gamma_table[palette[i].blue];
+                  palette[i].red = gamma_table[palette[i].red];
+                  palette[i].green = gamma_table[palette[i].green];
+                  palette[i].blue = gamma_table[palette[i].blue];
                }
             }
 
@@ -1944,7 +2030,22 @@ png_init_read_transformations(png_struct *png_ptr)
 #endif
          )
       {
+         #ifdef __SAFE_C__
+         png_color * __bidi_indexable palette = forge_color(png_ptr->palette, png_ptr->num_palette);
+         #else
          png_color *palette = png_ptr->palette;
+         #endif
+         #ifdef __SAFE_C__
+         const png_byte * __bidi_indexable gamma_table = forge_cbytes(png_ptr->gamma_table, 256);
+         const png_byte * __bidi_indexable gamma_to_1 = forge_cbytes(png_ptr->gamma_to_1, 256);
+         const png_byte * __bidi_indexable gamma_from_1 = forge_cbytes(png_ptr->gamma_from_1, 256);
+         png_byte * __bidi_indexable trans_alpha = forge_bytes(png_ptr->trans_alpha, png_ptr->num_trans);
+         #else
+         const png_byte *gamma_table = png_ptr->gamma_table;
+         const png_byte *gamma_to_1 = png_ptr->gamma_to_1;
+         const png_byte *gamma_from_1 = png_ptr->gamma_from_1;
+         png_byte *trans_alpha = png_ptr->trans_alpha;
+         #endif
          int num_palette = png_ptr->num_palette;
          int i;
 
@@ -1953,9 +2054,9 @@ png_init_read_transformations(png_struct *png_ptr)
           */
          for (i = 0; i < num_palette; i++)
          {
-            palette[i].red = png_ptr->gamma_table[palette[i].red];
-            palette[i].green = png_ptr->gamma_table[palette[i].green];
-            palette[i].blue = png_ptr->gamma_table[palette[i].blue];
+            palette[i].red = gamma_table[palette[i].red];
+            palette[i].green = gamma_table[palette[i].green];
+            palette[i].blue = gamma_table[palette[i].blue];
          }
 
          /* Done the gamma correction. */
@@ -1975,7 +2076,22 @@ png_init_read_transformations(png_struct *png_ptr)
       int i;
       int istop = (int)png_ptr->num_trans;
       png_color back;
+      #ifdef __SAFE_C__
+      png_color * __bidi_indexable palette = forge_color(png_ptr->palette, png_ptr->num_palette);
+      #else
       png_color *palette = png_ptr->palette;
+      #endif
+      #ifdef __SAFE_C__
+      const png_byte * __bidi_indexable gamma_table = forge_cbytes(png_ptr->gamma_table, 256);
+      const png_byte * __bidi_indexable gamma_to_1 = forge_cbytes(png_ptr->gamma_to_1, 256);
+      const png_byte * __bidi_indexable gamma_from_1 = forge_cbytes(png_ptr->gamma_from_1, 256);
+      png_byte * __bidi_indexable trans_alpha = forge_bytes(png_ptr->trans_alpha, png_ptr->num_trans);
+      #else
+      const png_byte *gamma_table = png_ptr->gamma_table;
+      const png_byte *gamma_to_1 = png_ptr->gamma_to_1;
+      const png_byte *gamma_from_1 = png_ptr->gamma_from_1;
+      png_byte *trans_alpha = png_ptr->trans_alpha;
+      #endif
 
       back.red   = (png_byte)png_ptr->background.red;
       back.green = (png_byte)png_ptr->background.green;
@@ -1983,22 +2099,22 @@ png_init_read_transformations(png_struct *png_ptr)
 
       for (i = 0; i < istop; i++)
       {
-         if (png_ptr->trans_alpha[i] == 0)
+         if (trans_alpha[i] == 0)
          {
             palette[i] = back;
          }
 
-         else if (png_ptr->trans_alpha[i] != 0xff)
+         else if (trans_alpha[i] != 0xff)
          {
             /* The png_composite() macro is defined in png.h */
             png_composite(palette[i].red, palette[i].red,
-                png_ptr->trans_alpha[i], back.red);
+                trans_alpha[i], back.red);
 
             png_composite(palette[i].green, palette[i].green,
-                png_ptr->trans_alpha[i], back.green);
+                trans_alpha[i], back.green);
 
             png_composite(palette[i].blue, palette[i].blue,
-                png_ptr->trans_alpha[i], back.blue);
+                trans_alpha[i], back.blue);
          }
       }
 
@@ -2015,7 +2131,12 @@ png_init_read_transformations(png_struct *png_ptr)
       int istop = png_ptr->num_palette;
       int shift = 8 - png_ptr->sig_bit.red;
 
-      png_ptr->transformations &= ~PNG_SHIFT;
+      #ifdef __SAFE_C__
+      png_color * __bidi_indexable pal = forge_color(png_ptr->palette, png_ptr->num_palette);
+#else
+      png_color *pal = png_ptr->palette;
+#endif
+png_ptr->transformations &= ~PNG_SHIFT;
 
       /* significant bits can be in the range 1 to 7 for a meaningful result, if
        * the number of significant bits is 0 then no shift is done (this is an
@@ -2024,30 +2145,30 @@ png_init_read_transformations(png_struct *png_ptr)
       if (shift > 0 && shift < 8)
          for (i=0; i<istop; ++i)
          {
-            int component = png_ptr->palette[i].red;
+            int component = pal[i].red;
 
             component >>= shift;
-            png_ptr->palette[i].red = (png_byte)component;
+            pal[i].red = (png_byte)component;
          }
 
       shift = 8 - png_ptr->sig_bit.green;
       if (shift > 0 && shift < 8)
          for (i=0; i<istop; ++i)
          {
-            int component = png_ptr->palette[i].green;
+            int component = pal[i].green;
 
             component >>= shift;
-            png_ptr->palette[i].green = (png_byte)component;
+            pal[i].green = (png_byte)component;
          }
 
       shift = 8 - png_ptr->sig_bit.blue;
       if (shift > 0 && shift < 8)
          for (i=0; i<istop; ++i)
          {
-            int component = png_ptr->palette[i].blue;
+            int component = pal[i].blue;
 
             component >>= shift;
-            png_ptr->palette[i].blue = (png_byte)component;
+            pal[i].blue = (png_byte)component;
          }
    }
 #endif /* READ_SHIFT */
@@ -2069,7 +2190,10 @@ png_read_transform_info(png_struct *png_ptr, png_info *info_ptr)
        * have been modified by png_init_read_transformations
        * (e.g. for gamma correction or background compositing).
        */
-      memcpy(info_ptr->palette, png_ptr->palette,
+      /* Trusts: both palettes have PNG_MAX_PALETTE_LENGTH entries
+       * (info palette allocated by png_create_info_struct, png_ptr palette
+       * by png_set_quantize / png_init_palette_transformations). */
+      png_memcpy_palette(info_ptr->palette, png_ptr->palette,
           PNG_MAX_PALETTE_LENGTH * (sizeof (png_color)));
    }
 
@@ -2287,6 +2411,11 @@ defined(PNG_READ_USER_TRANSFORM_SUPPORTED)
 static void
 png_do_unpack(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes > (size_t)row_info->width * row_info->channels ? row_info->rowbytes : (size_t)row_info->width * row_info->channels);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_debug(1, "in png_do_unpack");
 
    if (row_info->bit_depth < 8)
@@ -2298,8 +2427,8 @@ png_do_unpack(png_row_info *row_info, png_byte *row)
       {
          case 1:
          {
-            png_byte *sp = row + (size_t)((row_width - 1) >> 3);
-            png_byte *dp = row + (size_t)row_width - 1;
+            png_byte *sp = rrow + (size_t)((row_width - 1) >> 3);
+            png_byte *dp = rrow + (size_t)row_width - 1;
             png_uint_32 shift = 7U - ((row_width + 7U) & 0x07);
             for (i = 0; i < row_width; i++)
             {
@@ -2322,8 +2451,8 @@ png_do_unpack(png_row_info *row_info, png_byte *row)
          case 2:
          {
 
-            png_byte *sp = row + (size_t)((row_width - 1) >> 2);
-            png_byte *dp = row + (size_t)row_width - 1;
+            png_byte *sp = rrow + (size_t)((row_width - 1) >> 2);
+            png_byte *dp = rrow + (size_t)row_width - 1;
             png_uint_32 shift = ((3U - ((row_width + 3U) & 0x03)) << 1);
             for (i = 0; i < row_width; i++)
             {
@@ -2345,8 +2474,8 @@ png_do_unpack(png_row_info *row_info, png_byte *row)
 
          case 4:
          {
-            png_byte *sp = row + (size_t)((row_width - 1) >> 1);
-            png_byte *dp = row + (size_t)row_width - 1;
+            png_byte *sp = rrow + (size_t)((row_width - 1) >> 1);
+            png_byte *dp = rrow + (size_t)row_width - 1;
             png_uint_32 shift = ((1U - ((row_width + 1U) & 0x01)) << 2);
             for (i = 0; i < row_width; i++)
             {
@@ -2386,6 +2515,11 @@ static void
 png_do_unshift(png_row_info *row_info, png_byte *row,
     const png_color_8 *sig_bits)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    int color_type;
 
    png_debug(1, "in png_do_unshift");
@@ -2446,7 +2580,7 @@ png_do_unshift(png_row_info *row_info, png_byte *row,
          /* Must be 2bpp gray */
          /* assert(channels == 1 && shift[0] == 1) */
          {
-            png_byte *bp = row;
+            png_byte *bp = rrow;
             png_byte *bp_end = bp + row_info->rowbytes;
 
             while (bp < bp_end)
@@ -2461,7 +2595,7 @@ png_do_unshift(png_row_info *row_info, png_byte *row,
          /* Must be 4bpp gray */
          /* assert(channels == 1) */
          {
-            png_byte *bp = row;
+            png_byte *bp = rrow;
             png_byte *bp_end = bp + row_info->rowbytes;
             int gray_shift = shift[0];
             int mask =  0xf >> gray_shift;
@@ -2479,7 +2613,7 @@ png_do_unshift(png_row_info *row_info, png_byte *row,
          case 8:
          /* Single byte components, G, GA, RGB, RGBA */
          {
-            png_byte *bp = row;
+            png_byte *bp = rrow;
             png_byte *bp_end = bp + row_info->rowbytes;
             int channel = 0;
 
@@ -2497,7 +2631,7 @@ png_do_unshift(png_row_info *row_info, png_byte *row,
          case 16:
          /* Double byte components, G, GA, RGB, RGBA */
          {
-            png_byte *bp = row;
+            png_byte *bp = rrow;
             png_byte *bp_end = bp + row_info->rowbytes;
             int channel = 0;
 
@@ -2524,12 +2658,17 @@ png_do_unshift(png_row_info *row_info, png_byte *row,
 static void
 png_do_scale_16_to_8(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_debug(1, "in png_do_scale_16_to_8");
 
    if (row_info->bit_depth == 16)
    {
-      png_byte *sp = row; /* source */
-      png_byte *dp = row; /* destination */
+      png_byte *sp = rrow; /* source */
+      png_byte *dp = rrow; /* destination */
       png_byte *ep = sp + row_info->rowbytes; /* end+1 */
 
       while (sp < ep)
@@ -2585,12 +2724,17 @@ static void
  */
 png_do_chop(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_debug(1, "in png_do_chop");
 
    if (row_info->bit_depth == 16)
    {
-      png_byte *sp = row; /* source */
-      png_byte *dp = row; /* destination */
+      png_byte *sp = rrow; /* source */
+      png_byte *dp = rrow; /* destination */
       png_byte *ep = sp + row_info->rowbytes; /* end+1 */
 
       while (sp < ep)
@@ -2610,6 +2754,11 @@ png_do_chop(png_row_info *row_info, png_byte *row)
 static void
 png_do_read_swap_alpha(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_uint_32 row_width = row_info->width;
 
    png_debug(1, "in png_do_read_swap_alpha");
@@ -2619,7 +2768,7 @@ png_do_read_swap_alpha(png_row_info *row_info, png_byte *row)
       /* This converts from RGBA to ARGB */
       if (row_info->bit_depth == 8)
       {
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_byte save;
          png_uint_32 i;
@@ -2638,7 +2787,7 @@ png_do_read_swap_alpha(png_row_info *row_info, png_byte *row)
       /* This converts from RRGGBBAA to AARRGGBB */
       else
       {
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_byte save[2];
          png_uint_32 i;
@@ -2665,7 +2814,7 @@ png_do_read_swap_alpha(png_row_info *row_info, png_byte *row)
       /* This converts from GA to AG */
       if (row_info->bit_depth == 8)
       {
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_byte save;
          png_uint_32 i;
@@ -2682,7 +2831,7 @@ png_do_read_swap_alpha(png_row_info *row_info, png_byte *row)
       /* This converts from GGAA to AAGG */
       else
       {
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_byte save[2];
          png_uint_32 i;
@@ -2706,6 +2855,11 @@ png_do_read_swap_alpha(png_row_info *row_info, png_byte *row)
 static void
 png_do_read_invert_alpha(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_uint_32 row_width;
    png_debug(1, "in png_do_read_invert_alpha");
 
@@ -2715,7 +2869,7 @@ png_do_read_invert_alpha(png_row_info *row_info, png_byte *row)
       if (row_info->bit_depth == 8)
       {
          /* This inverts the alpha channel in RGBA */
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_uint_32 i;
 
@@ -2738,7 +2892,7 @@ png_do_read_invert_alpha(png_row_info *row_info, png_byte *row)
       /* This inverts the alpha channel in RRGGBBAA */
       else
       {
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_uint_32 i;
 
@@ -2767,7 +2921,7 @@ png_do_read_invert_alpha(png_row_info *row_info, png_byte *row)
       if (row_info->bit_depth == 8)
       {
          /* This inverts the alpha channel in GA */
-         png_byte *sp = row + row_info->rowbytes;
+         png_byte *sp = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_uint_32 i;
 
@@ -2782,7 +2936,7 @@ png_do_read_invert_alpha(png_row_info *row_info, png_byte *row)
       else
       {
          /* This inverts the alpha channel in GGAA */
-         png_byte *sp  = row + row_info->rowbytes;
+         png_byte *sp  = rrow + row_info->rowbytes;
          png_byte *dp = sp;
          png_uint_32 i;
 
@@ -2809,6 +2963,11 @@ static void
 png_do_read_filler(png_row_info *row_info, png_byte *row,
     png_uint_32 filler, png_uint_32 flags)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_uint_32 i;
    png_uint_32 row_width = row_info->width;
 
@@ -2827,7 +2986,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          if ((flags & PNG_FLAG_FILLER_AFTER) != 0)
          {
             /* This changes the data from G to GX */
-            png_byte *sp = row + (size_t)row_width;
+            png_byte *sp = rrow + (size_t)row_width;
             png_byte *dp =  sp + (size_t)row_width;
             for (i = 1; i < row_width; i++)
             {
@@ -2843,7 +3002,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          else
          {
             /* This changes the data from G to XG */
-            png_byte *sp = row + (size_t)row_width;
+            png_byte *sp = rrow + (size_t)row_width;
             png_byte *dp = sp  + (size_t)row_width;
             for (i = 0; i < row_width; i++)
             {
@@ -2862,7 +3021,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          if ((flags & PNG_FLAG_FILLER_AFTER) != 0)
          {
             /* This changes the data from GG to GGXX */
-            png_byte *sp = row + (size_t)row_width * 2;
+            png_byte *sp = rrow + (size_t)row_width * 2;
             png_byte *dp = sp  + (size_t)row_width * 2;
             for (i = 1; i < row_width; i++)
             {
@@ -2881,7 +3040,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          else
          {
             /* This changes the data from GG to XXGG */
-            png_byte *sp = row + (size_t)row_width * 2;
+            png_byte *sp = rrow + (size_t)row_width * 2;
             png_byte *dp = sp  + (size_t)row_width * 2;
             for (i = 0; i < row_width; i++)
             {
@@ -2904,7 +3063,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          if ((flags & PNG_FLAG_FILLER_AFTER) != 0)
          {
             /* This changes the data from RGB to RGBX */
-            png_byte *sp = row + (size_t)row_width * 3;
+            png_byte *sp = rrow + (size_t)row_width * 3;
             png_byte *dp = sp  + (size_t)row_width;
             for (i = 1; i < row_width; i++)
             {
@@ -2922,7 +3081,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          else
          {
             /* This changes the data from RGB to XRGB */
-            png_byte *sp = row + (size_t)row_width * 3;
+            png_byte *sp = rrow + (size_t)row_width * 3;
             png_byte *dp = sp + (size_t)row_width;
             for (i = 0; i < row_width; i++)
             {
@@ -2943,7 +3102,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          if ((flags & PNG_FLAG_FILLER_AFTER) != 0)
          {
             /* This changes the data from RRGGBB to RRGGBBXX */
-            png_byte *sp = row + (size_t)row_width * 6;
+            png_byte *sp = rrow + (size_t)row_width * 6;
             png_byte *dp = sp  + (size_t)row_width * 2;
             for (i = 1; i < row_width; i++)
             {
@@ -2966,7 +3125,7 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
          else
          {
             /* This changes the data from RRGGBB to XXRRGGBB */
-            png_byte *sp = row + (size_t)row_width * 6;
+            png_byte *sp = rrow + (size_t)row_width * 6;
             png_byte *dp = sp  + (size_t)row_width * 2;
             for (i = 0; i < row_width; i++)
             {
@@ -2995,6 +3154,11 @@ png_do_read_filler(png_row_info *row_info, png_byte *row,
 static void
 png_do_gray_to_rgb(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_uint_32 i;
    png_uint_32 row_width = row_info->width;
 
@@ -3008,7 +3172,7 @@ png_do_gray_to_rgb(png_row_info *row_info, png_byte *row)
          if (row_info->bit_depth == 8)
          {
             /* This changes G to RGB */
-            png_byte *sp = row + (size_t)row_width - 1;
+            png_byte *sp = rrow + (size_t)row_width - 1;
             png_byte *dp = sp  + (size_t)row_width * 2;
             for (i = 0; i < row_width; i++)
             {
@@ -3021,7 +3185,7 @@ png_do_gray_to_rgb(png_row_info *row_info, png_byte *row)
          else
          {
             /* This changes GG to RRGGBB */
-            png_byte *sp = row + (size_t)row_width * 2 - 1;
+            png_byte *sp = rrow + (size_t)row_width * 2 - 1;
             png_byte *dp = sp  + (size_t)row_width * 4;
             for (i = 0; i < row_width; i++)
             {
@@ -3040,7 +3204,7 @@ png_do_gray_to_rgb(png_row_info *row_info, png_byte *row)
          if (row_info->bit_depth == 8)
          {
             /* This changes GA to RGBA */
-            png_byte *sp = row + (size_t)row_width * 2 - 1;
+            png_byte *sp = rrow + (size_t)row_width * 2 - 1;
             png_byte *dp = sp  + (size_t)row_width * 2;
             for (i = 0; i < row_width; i++)
             {
@@ -3054,7 +3218,7 @@ png_do_gray_to_rgb(png_row_info *row_info, png_byte *row)
          else
          {
             /* This changes GGAA to RRGGBBAA */
-            png_byte *sp = row + (size_t)row_width * 4 - 1;
+            png_byte *sp = rrow + (size_t)row_width * 4 - 1;
             png_byte *dp = sp  + (size_t)row_width * 4;
             for (i = 0; i < row_width; i++)
             {
@@ -3134,7 +3298,27 @@ png_do_gray_to_rgb(png_row_info *row_info, png_byte *row)
 static int
 png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    int rgb_error = 0;
+#ifdef __SAFE_C__
+   const png_byte * __bidi_indexable gamma_to_1 = forge_cbytes(png_ptr->gamma_to_1, 256);
+   const png_byte * __bidi_indexable gamma_from_1 = forge_cbytes(png_ptr->gamma_from_1, 256);
+   const png_byte * __bidi_indexable gamma_table = forge_cbytes(png_ptr->gamma_table, 256);
+   png_uint_16 * const * __bidi_indexable gamma_16_table = forge_u16pp(png_ptr->gamma_16_table, 256);
+   png_uint_16 * const * __bidi_indexable gamma_16_to_1 = forge_u16pp(png_ptr->gamma_16_to_1, 256);
+   png_uint_16 * const * __bidi_indexable gamma_16_from_1 = forge_u16pp(png_ptr->gamma_16_from_1, 256);
+#else
+   const png_byte *gamma_to_1 = png_ptr->gamma_to_1;
+   const png_byte *gamma_from_1 = png_ptr->gamma_from_1;
+   const png_byte *gamma_table = png_ptr->gamma_table;
+   png_uint_16 * const *gamma_16_table = png_ptr->gamma_16_table;
+   png_uint_16 * const *gamma_16_to_1 = png_ptr->gamma_16_to_1;
+   png_uint_16 * const *gamma_16_from_1 = png_ptr->gamma_16_from_1;
+#endif
 
    png_debug(1, "in png_do_rgb_to_gray");
 
@@ -3157,8 +3341,8 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
           */
          if (png_ptr->gamma_from_1 != NULL && png_ptr->gamma_to_1 != NULL)
          {
-            png_byte *sp = row;
-            png_byte *dp = row;
+            png_byte *sp = rrow;
+            png_byte *dp = rrow;
             png_uint_32 i;
 
             for (i = 0; i < row_width; i++)
@@ -3169,12 +3353,12 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
 
                if (red != green || red != blue)
                {
-                  red = png_ptr->gamma_to_1[red];
-                  green = png_ptr->gamma_to_1[green];
-                  blue = png_ptr->gamma_to_1[blue];
+                  red = gamma_to_1[red];
+                  green = gamma_to_1[green];
+                  blue = gamma_to_1[blue];
 
                   rgb_error |= 1;
-                  *(dp++) = png_ptr->gamma_from_1[
+                  *(dp++) = gamma_from_1[
                       (rc*red + gc*green + bc*blue + 16384)>>15];
                }
 
@@ -3184,7 +3368,7 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
                    * set.
                    */
                   if (png_ptr->gamma_table != NULL)
-                     red = png_ptr->gamma_table[red];
+                     red = gamma_table[red];
 
                   *(dp++) = red;
                }
@@ -3196,8 +3380,8 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
          else
 #endif
          {
-            png_byte *sp = row;
-            png_byte *dp = row;
+            png_byte *sp = rrow;
+            png_byte *dp = rrow;
             png_uint_32 i;
 
             for (i = 0; i < row_width; i++)
@@ -3229,8 +3413,8 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
 #ifdef PNG_READ_GAMMA_SUPPORTED
          if (png_ptr->gamma_16_to_1 != NULL && png_ptr->gamma_16_from_1 != NULL)
          {
-            png_byte *sp = row;
-            png_byte *dp = row;
+            png_byte *sp = rrow;
+            png_byte *dp = rrow;
             png_uint_32 i;
 
             for (i = 0; i < row_width; i++)
@@ -3245,8 +3429,8 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
                if (red == green && red == blue)
                {
                   if (png_ptr->gamma_16_table != NULL)
-                     w = png_ptr->gamma_16_table[(red & 0xff)
-                         >> png_ptr->gamma_shift][red >> 8];
+                     w = gamma16_row(gamma_16_table, (red & 0xff)
+                         >> png_ptr->gamma_shift)[red >> 8];
 
                   else
                      w = red;
@@ -3254,17 +3438,17 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
 
                else
                {
-                  png_uint_16 red_1   = png_ptr->gamma_16_to_1[(red & 0xff)
-                      >> png_ptr->gamma_shift][red>>8];
+                  png_uint_16 red_1   = gamma16_row(gamma_16_to_1, (red & 0xff)
+                      >> png_ptr->gamma_shift)[red>>8];
                   png_uint_16 green_1 =
-                      png_ptr->gamma_16_to_1[(green & 0xff) >>
-                      png_ptr->gamma_shift][green>>8];
-                  png_uint_16 blue_1  = png_ptr->gamma_16_to_1[(blue & 0xff)
-                      >> png_ptr->gamma_shift][blue>>8];
+                      gamma16_row(gamma_16_to_1, (green & 0xff) >>
+                      png_ptr->gamma_shift)[green>>8];
+                  png_uint_16 blue_1  = gamma16_row(gamma_16_to_1, (blue & 0xff)
+                      >> png_ptr->gamma_shift)[blue>>8];
                   png_uint_16 gray16  = (png_uint_16)((rc*red_1 + gc*green_1
                       + bc*blue_1 + 16384)>>15);
-                  w = png_ptr->gamma_16_from_1[(gray16 & 0xff) >>
-                      png_ptr->gamma_shift][gray16 >> 8];
+                  w = gamma16_row(gamma_16_from_1, (gray16 & 0xff) >>
+                      png_ptr->gamma_shift)[gray16 >> 8];
                   rgb_error |= 1;
                }
 
@@ -3281,8 +3465,8 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
          else
 #endif
          {
-            png_byte *sp = row;
-            png_byte *dp = row;
+            png_byte *sp = rrow;
+            png_byte *dp = rrow;
             png_uint_32 i;
 
             for (i = 0; i < row_width; i++)
@@ -3335,13 +3519,42 @@ png_do_rgb_to_gray(png_struct *png_ptr, png_row_info *row_info, png_byte *row)
 static void
 png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
 #ifdef PNG_READ_GAMMA_SUPPORTED
+   #ifdef __SAFE_C__
+   const png_byte * __bidi_indexable gamma_table = forge_cbytes(png_ptr->gamma_table, 256);
+   #else
    const png_byte *gamma_table = png_ptr->gamma_table;
+   #endif
+   #ifdef __SAFE_C__
+   const png_byte * __bidi_indexable gamma_from_1 = forge_cbytes(png_ptr->gamma_from_1, 256);
+   #else
    const png_byte *gamma_from_1 = png_ptr->gamma_from_1;
+   #endif
+   #ifdef __SAFE_C__
+   const png_byte * __bidi_indexable gamma_to_1 = forge_cbytes(png_ptr->gamma_to_1, 256);
+   #else
    const png_byte *gamma_to_1 = png_ptr->gamma_to_1;
+   #endif
+   #ifdef __SAFE_C__
+   png_uint_16 * const * __bidi_indexable gamma_16 = forge_u16pp(png_ptr->gamma_16_table, 256);
+   #else
    png_uint_16 * const *gamma_16 = png_ptr->gamma_16_table;
+   #endif
+   #ifdef __SAFE_C__
+   png_uint_16 * const * __bidi_indexable gamma_16_from_1 = forge_u16pp(png_ptr->gamma_16_from_1, 256);
+   #else
    png_uint_16 * const *gamma_16_from_1 = png_ptr->gamma_16_from_1;
+   #endif
+   #ifdef __SAFE_C__
+   png_uint_16 * const * __bidi_indexable gamma_16_to_1 = forge_u16pp(png_ptr->gamma_16_to_1, 256);
+   #else
    png_uint_16 * const *gamma_16_to_1 = png_ptr->gamma_16_to_1;
+   #endif
    int gamma_shift = png_ptr->gamma_shift;
    int optimize = (png_ptr->flags & PNG_FLAG_OPTIMIZE_ALPHA) != 0;
 #endif
@@ -3361,7 +3574,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
          {
             case 1:
             {
-               sp = row;
+               sp = rrow;
                shift = 7;
                for (i = 0; i < row_width; i++)
                {
@@ -3391,7 +3604,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 #ifdef PNG_READ_GAMMA_SUPPORTED
                if (gamma_table != NULL)
                {
-                  sp = row;
+                  sp = rrow;
                   shift = 6;
                   for (i = 0; i < row_width; i++)
                   {
@@ -3428,7 +3641,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                else
 #endif
                {
-                  sp = row;
+                  sp = rrow;
                   shift = 6;
                   for (i = 0; i < row_width; i++)
                   {
@@ -3459,7 +3672,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 #ifdef PNG_READ_GAMMA_SUPPORTED
                if (gamma_table != NULL)
                {
-                  sp = row;
+                  sp = rrow;
                   shift = 4;
                   for (i = 0; i < row_width; i++)
                   {
@@ -3496,7 +3709,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                else
 #endif
                {
-                  sp = row;
+                  sp = rrow;
                   shift = 4;
                   for (i = 0; i < row_width; i++)
                   {
@@ -3527,7 +3740,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 #ifdef PNG_READ_GAMMA_SUPPORTED
                if (gamma_table != NULL)
                {
-                  sp = row;
+                  sp = rrow;
                   for (i = 0; i < row_width; i++, sp++)
                   {
                      if (*sp == png_ptr->trans_color.gray)
@@ -3540,7 +3753,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                else
 #endif
                {
-                  sp = row;
+                  sp = rrow;
                   for (i = 0; i < row_width; i++, sp++)
                   {
                      if (*sp == png_ptr->trans_color.gray)
@@ -3555,7 +3768,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 #ifdef PNG_READ_GAMMA_SUPPORTED
                if (gamma_16 != NULL)
                {
-                  sp = row;
+                  sp = rrow;
                   for (i = 0; i < row_width; i++, sp += 2)
                   {
                      png_uint_16 v;
@@ -3573,7 +3786,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
                      else
                      {
-                        v = gamma_16[*(sp + 1) >> gamma_shift][*sp];
+                        v = gamma16_row(gamma_16, *(sp + 1) >> gamma_shift)[*sp];
                         *sp = (png_byte)((v >> 8) & 0xff);
                         *(sp + 1) = (png_byte)(v & 0xff);
                      }
@@ -3582,7 +3795,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                else
 #endif
                {
-                  sp = row;
+                  sp = rrow;
                   for (i = 0; i < row_width; i++, sp += 2)
                   {
                      png_uint_16 v;
@@ -3614,7 +3827,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 #ifdef PNG_READ_GAMMA_SUPPORTED
             if (gamma_table != NULL)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 3)
                {
                   if (*sp == png_ptr->trans_color.red &&
@@ -3637,7 +3850,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             else
 #endif
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 3)
                {
                   if (*sp == png_ptr->trans_color.red &&
@@ -3656,7 +3869,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 #ifdef PNG_READ_GAMMA_SUPPORTED
             if (gamma_16 != NULL)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 6)
                {
                   png_uint_16 r = (png_uint_16)(((*sp) << 8) + *(sp + 1));
@@ -3685,15 +3898,15 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
                   else
                   {
-                     png_uint_16 v = gamma_16[*(sp + 1) >> gamma_shift][*sp];
+                     png_uint_16 v = gamma16_row(gamma_16, *(sp + 1) >> gamma_shift)[*sp];
                      *sp = (png_byte)((v >> 8) & 0xff);
                      *(sp + 1) = (png_byte)(v & 0xff);
 
-                     v = gamma_16[*(sp + 3) >> gamma_shift][*(sp + 2)];
+                     v = gamma16_row(gamma_16, *(sp + 3) >> gamma_shift)[*(sp + 2)];
                      *(sp + 2) = (png_byte)((v >> 8) & 0xff);
                      *(sp + 3) = (png_byte)(v & 0xff);
 
-                     v = gamma_16[*(sp + 5) >> gamma_shift][*(sp + 4)];
+                     v = gamma16_row(gamma_16, *(sp + 5) >> gamma_shift)[*(sp + 4)];
                      *(sp + 4) = (png_byte)((v >> 8) & 0xff);
                      *(sp + 5) = (png_byte)(v & 0xff);
                   }
@@ -3703,7 +3916,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             else
 #endif
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 6)
                {
                   png_uint_16 r = (png_uint_16)(((*sp) << 8) + *(sp + 1));
@@ -3742,7 +3955,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             if (gamma_to_1 != NULL && gamma_from_1 != NULL &&
                 gamma_table != NULL)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 2)
                {
                   png_uint_16 a = *(sp + 1);
@@ -3771,7 +3984,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             else
 #endif
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 2)
                {
                   png_byte a = *(sp + 1);
@@ -3790,7 +4003,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             if (gamma_16 != NULL && gamma_16_from_1 != NULL &&
                 gamma_16_to_1 != NULL)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 4)
                {
                   png_uint_16 a = (png_uint_16)(((*(sp + 2)) << 8)
@@ -3800,7 +4013,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                   {
                      png_uint_16 v;
 
-                     v = gamma_16[*(sp + 1) >> gamma_shift][*sp];
+                     v = gamma16_row(gamma_16, *(sp + 1) >> gamma_shift)[*sp];
                      *sp = (png_byte)((v >> 8) & 0xff);
                      *(sp + 1) = (png_byte)(v & 0xff);
                   }
@@ -3817,13 +4030,13 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                   {
                      png_uint_16 g, v, w;
 
-                     g = gamma_16_to_1[*(sp + 1) >> gamma_shift][*sp];
+                     g = gamma16_row(gamma_16_to_1, *(sp + 1) >> gamma_shift)[*sp];
                      png_composite_16(v, g, a, png_ptr->background_1.gray);
                      if (optimize != 0)
                         w = v;
                      else
-                        w = gamma_16_from_1[(v & 0xff) >>
-                            gamma_shift][v >> 8];
+                        w = gamma16_row(gamma_16_from_1, (v & 0xff) >>
+                            gamma_shift)[v >> 8];
                      *sp = (png_byte)((w >> 8) & 0xff);
                      *(sp + 1) = (png_byte)(w & 0xff);
                   }
@@ -3832,7 +4045,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             else
 #endif
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 4)
                {
                   png_uint_16 a = (png_uint_16)(((*(sp + 2)) << 8)
@@ -3868,7 +4081,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             if (gamma_to_1 != NULL && gamma_from_1 != NULL &&
                 gamma_table != NULL)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 4)
                {
                   png_byte a = *(sp + 3);
@@ -3912,7 +4125,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             else
 #endif
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 4)
                {
                   png_byte a = *(sp + 3);
@@ -3943,7 +4156,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             if (gamma_16 != NULL && gamma_16_from_1 != NULL &&
                 gamma_16_to_1 != NULL)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 8)
                {
                   png_uint_16 a = (png_uint_16)(((png_uint_16)(*(sp + 6))
@@ -3953,15 +4166,15 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                   {
                      png_uint_16 v;
 
-                     v = gamma_16[*(sp + 1) >> gamma_shift][*sp];
+                     v = gamma16_row(gamma_16, *(sp + 1) >> gamma_shift)[*sp];
                      *sp = (png_byte)((v >> 8) & 0xff);
                      *(sp + 1) = (png_byte)(v & 0xff);
 
-                     v = gamma_16[*(sp + 3) >> gamma_shift][*(sp + 2)];
+                     v = gamma16_row(gamma_16, *(sp + 3) >> gamma_shift)[*(sp + 2)];
                      *(sp + 2) = (png_byte)((v >> 8) & 0xff);
                      *(sp + 3) = (png_byte)(v & 0xff);
 
-                     v = gamma_16[*(sp + 5) >> gamma_shift][*(sp + 4)];
+                     v = gamma16_row(gamma_16, *(sp + 5) >> gamma_shift)[*(sp + 4)];
                      *(sp + 4) = (png_byte)((v >> 8) & 0xff);
                      *(sp + 5) = (png_byte)(v & 0xff);
                   }
@@ -3984,27 +4197,27 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
                   {
                      png_uint_16 v, w;
 
-                     v = gamma_16_to_1[*(sp + 1) >> gamma_shift][*sp];
+                     v = gamma16_row(gamma_16_to_1, *(sp + 1) >> gamma_shift)[*sp];
                      png_composite_16(w, v, a, png_ptr->background_1.red);
                      if (optimize == 0)
-                        w = gamma_16_from_1[((w & 0xff) >> gamma_shift)][w >>
+                        w = gamma16_row(gamma_16_from_1, ((w & 0xff) >> gamma_shift))[w >>
                              8];
                      *sp = (png_byte)((w >> 8) & 0xff);
                      *(sp + 1) = (png_byte)(w & 0xff);
 
-                     v = gamma_16_to_1[*(sp + 3) >> gamma_shift][*(sp + 2)];
+                     v = gamma16_row(gamma_16_to_1, *(sp + 3) >> gamma_shift)[*(sp + 2)];
                      png_composite_16(w, v, a, png_ptr->background_1.green);
                      if (optimize == 0)
-                        w = gamma_16_from_1[((w & 0xff) >> gamma_shift)][w >>
+                        w = gamma16_row(gamma_16_from_1, ((w & 0xff) >> gamma_shift))[w >>
                              8];
 
                      *(sp + 2) = (png_byte)((w >> 8) & 0xff);
                      *(sp + 3) = (png_byte)(w & 0xff);
 
-                     v = gamma_16_to_1[*(sp + 5) >> gamma_shift][*(sp + 4)];
+                     v = gamma16_row(gamma_16_to_1, *(sp + 5) >> gamma_shift)[*(sp + 4)];
                      png_composite_16(w, v, a, png_ptr->background_1.blue);
                      if (optimize == 0)
-                        w = gamma_16_from_1[((w & 0xff) >> gamma_shift)][w >>
+                        w = gamma16_row(gamma_16_from_1, ((w & 0xff) >> gamma_shift))[w >>
                              8];
 
                      *(sp + 4) = (png_byte)((w >> 8) & 0xff);
@@ -4016,7 +4229,7 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             else
 #endif
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++, sp += 8)
                {
                   png_uint_16 a = (png_uint_16)(((png_uint_16)(*(sp + 6))
@@ -4079,8 +4292,21 @@ png_do_compose(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 static void
 png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
+   #ifdef __SAFE_C__
+   const png_byte * __bidi_indexable gamma_table = forge_cbytes(png_ptr->gamma_table, 256);
+   #else
    const png_byte *gamma_table = png_ptr->gamma_table;
+   #endif
+   #ifdef __SAFE_C__
+   png_uint_16 * const * __bidi_indexable gamma_16_table = forge_u16pp(png_ptr->gamma_16_table, 256);
+   #else
    png_uint_16 * const *gamma_16_table = png_ptr->gamma_16_table;
+   #endif
    int gamma_shift = png_ptr->gamma_shift;
 
    png_byte *sp;
@@ -4098,7 +4324,7 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
          {
             if (row_info->bit_depth == 8)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
                   *sp = gamma_table[*sp];
@@ -4112,22 +4338,22 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
             else /* if (row_info->bit_depth == 16) */
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
                   png_uint_16 v;
 
-                  v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 2;
 
-                  v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 2;
 
-                  v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 2;
@@ -4140,7 +4366,7 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
          {
             if (row_info->bit_depth == 8)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
                   *sp = gamma_table[*sp];
@@ -4158,20 +4384,20 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
             else /* if (row_info->bit_depth == 16) */
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
-                  png_uint_16 v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  png_uint_16 v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 2;
 
-                  v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 2;
 
-                  v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 4;
@@ -4184,7 +4410,7 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
          {
             if (row_info->bit_depth == 8)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
                   *sp = gamma_table[*sp];
@@ -4194,10 +4420,10 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
             else /* if (row_info->bit_depth == 16) */
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
-                  png_uint_16 v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  png_uint_16 v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 4;
@@ -4210,7 +4436,7 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
          {
             if (row_info->bit_depth == 2)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i += 4)
                {
                   int a = *sp & 0xc0;
@@ -4229,7 +4455,7 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
             if (row_info->bit_depth == 4)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i += 2)
                {
                   int msb = *sp & 0xf0;
@@ -4243,7 +4469,7 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
             else if (row_info->bit_depth == 8)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
                   *sp = gamma_table[*sp];
@@ -4253,10 +4479,10 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
             else if (row_info->bit_depth == 16)
             {
-               sp = row;
+               sp = rrow;
                for (i = 0; i < row_width; i++)
                {
-                  png_uint_16 v = gamma_16_table[*(sp + 1) >> gamma_shift][*sp];
+                  png_uint_16 v = gamma16_row(gamma_16_table, *(sp + 1) >> gamma_shift)[*sp];
                   *sp = (png_byte)((v >> 8) & 0xff);
                   *(sp + 1) = (png_byte)(v & 0xff);
                   sp += 2;
@@ -4280,6 +4506,11 @@ png_do_gamma(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 static void
 png_do_encode_alpha(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_uint_32 row_width = row_info->width;
 
    png_debug(1, "in png_do_encode_alpha");
@@ -4288,17 +4519,21 @@ png_do_encode_alpha(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
    {
       if (row_info->bit_depth == 8)
       {
+         #ifdef __SAFE_C__
+         png_byte * __bidi_indexable table = forge_bytes(png_ptr->gamma_from_1, 256);
+         #else
          png_byte *table = png_ptr->gamma_from_1;
+         #endif
 
          if (table != NULL)
          {
             int step = (row_info->color_type & PNG_COLOR_MASK_COLOR) ? 4 : 2;
 
             /* The alpha channel is the last component: */
-            row += step - 1;
+            rrow += step - 1;
 
-            for (; row_width > 0; --row_width, row += step)
-               *row = table[*row];
+            for (; row_width > 0; --row_width, rrow += step)
+               *rrow = table[*rrow];
 
             return;
          }
@@ -4306,7 +4541,11 @@ png_do_encode_alpha(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
 
       else if (row_info->bit_depth == 16)
       {
-         png_uint_16 **table = png_ptr->gamma_16_from_1;
+         #ifdef __SAFE_C__
+         png_uint_16 * const * __bidi_indexable table = forge_u16pp(png_ptr->gamma_16_from_1, 256);
+         #else
+         png_uint_16 * const *table = png_ptr->gamma_16_from_1;
+         #endif
          int gamma_shift = png_ptr->gamma_shift;
 
          if (table != NULL)
@@ -4314,15 +4553,15 @@ png_do_encode_alpha(png_row_info *row_info, png_byte *row, png_struct *png_ptr)
             int step = (row_info->color_type & PNG_COLOR_MASK_COLOR) ? 8 : 4;
 
             /* The alpha channel is the last component: */
-            row += step - 2;
+            rrow += step - 2;
 
-            for (; row_width > 0; --row_width, row += step)
+            for (; row_width > 0; --row_width, rrow += step)
             {
                png_uint_16 v;
 
-               v = table[*(row + 1) >> gamma_shift][*row];
-               *row = (png_byte)((v >> 8) & 0xff);
-               *(row + 1) = (png_byte)(v & 0xff);
+               v = gamma16_row(table, *(rrow + 1) >> gamma_shift)[*rrow];
+               *rrow = (png_byte)((v >> 8) & 0xff);
+               *(rrow + 1) = (png_byte)(v & 0xff);
             }
 
             return;
@@ -4345,12 +4584,24 @@ static void
 png_do_expand_palette(png_row_info *row_info, png_byte *row,
     const png_color *palette, const png_byte *trans_alpha, int num_trans)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    int shift, value;
    png_byte *sp, *dp;
    png_uint_32 i;
    png_uint_32 row_width=row_info->width;
 
    png_debug(1, "in png_do_expand_palette");
+#ifdef __SAFE_C__
+   const png_color * __bidi_indexable pal = forge_ccolor(palette, 256);
+   const png_byte * __bidi_indexable ta = forge_cbytes(trans_alpha, num_trans);
+#else
+   const png_color *pal = palette;
+   const png_byte *ta = trans_alpha;
+#endif
 
    if (row_info->color_type == PNG_COLOR_TYPE_PALETTE)
    {
@@ -4360,8 +4611,8 @@ png_do_expand_palette(png_row_info *row_info, png_byte *row,
          {
             case 1:
             {
-               sp = row + (size_t)((row_width - 1) >> 3);
-               dp = row + (size_t)row_width - 1;
+               sp = rrow + (size_t)((row_width - 1) >> 3);
+               dp = rrow + (size_t)row_width - 1;
                shift = 7 - (int)((row_width + 7) & 0x07);
                for (i = 0; i < row_width; i++)
                {
@@ -4387,8 +4638,8 @@ png_do_expand_palette(png_row_info *row_info, png_byte *row,
 
             case 2:
             {
-               sp = row + (size_t)((row_width - 1) >> 2);
-               dp = row + (size_t)row_width - 1;
+               sp = rrow + (size_t)((row_width - 1) >> 2);
+               dp = rrow + (size_t)row_width - 1;
                shift = (int)((3 - ((row_width + 3) & 0x03)) << 1);
                for (i = 0; i < row_width; i++)
                {
@@ -4410,8 +4661,8 @@ png_do_expand_palette(png_row_info *row_info, png_byte *row,
 
             case 4:
             {
-               sp = row + (size_t)((row_width - 1) >> 1);
-               dp = row + (size_t)row_width - 1;
+               sp = rrow + (size_t)((row_width - 1) >> 1);
+               dp = rrow + (size_t)row_width - 1;
                shift = (int)((row_width & 0x01) << 2);
                for (i = 0; i < row_width; i++)
                {
@@ -4444,8 +4695,8 @@ png_do_expand_palette(png_row_info *row_info, png_byte *row,
          {
             if (num_trans > 0)
             {
-               sp = row + (size_t)row_width - 1;
-               dp = row + ((size_t)row_width << 2) - 1;
+               sp = rrow + (size_t)row_width - 1;
+               dp = rrow + ((size_t)row_width << 2) - 1;
 
                i = 0;
                for (i = 0; i < row_width; i++)
@@ -4453,10 +4704,10 @@ png_do_expand_palette(png_row_info *row_info, png_byte *row,
                   if ((int)(*sp) >= num_trans)
                      *dp-- = 0xff;
                   else
-                     *dp-- = trans_alpha[*sp];
-                  *dp-- = palette[*sp].blue;
-                  *dp-- = palette[*sp].green;
-                  *dp-- = palette[*sp].red;
+                     *dp-- = ta[*sp];
+                  *dp-- = pal[*sp].blue;
+                  *dp-- = pal[*sp].green;
+                  *dp-- = pal[*sp].red;
                   sp--;
                }
                row_info->bit_depth = 8;
@@ -4468,13 +4719,13 @@ png_do_expand_palette(png_row_info *row_info, png_byte *row,
 
             else
             {
-               sp = row + (size_t)row_width - 1;
-               dp = row + (size_t)row_width * 3 - 1;
+               sp = rrow + (size_t)row_width - 1;
+               dp = rrow + (size_t)row_width * 3 - 1;
                for (i = 0; i < row_width; i++)
                {
-                  *dp-- = palette[*sp].blue;
-                  *dp-- = palette[*sp].green;
-                  *dp-- = palette[*sp].red;
+                  *dp-- = pal[*sp].blue;
+                  *dp-- = pal[*sp].green;
+                  *dp-- = pal[*sp].red;
                   sp--;
                }
 
@@ -4496,6 +4747,11 @@ static void
 png_do_expand(png_row_info *row_info, png_byte *row,
     const png_color_16 *trans_color)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    int shift, value;
    png_byte *sp, *dp;
    png_uint_32 i;
@@ -4514,8 +4770,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
             case 1:
             {
                gray = (gray & 0x01) * 0xff;
-               sp = row + (size_t)((row_width - 1) >> 3);
-               dp = row + (size_t)row_width - 1;
+               sp = rrow + (size_t)((row_width - 1) >> 3);
+               dp = rrow + (size_t)row_width - 1;
                shift = 7 - (int)((row_width + 7) & 0x07);
                for (i = 0; i < row_width; i++)
                {
@@ -4542,8 +4798,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
             case 2:
             {
                gray = (gray & 0x03) * 0x55;
-               sp = row + (size_t)((row_width - 1) >> 2);
-               dp = row + (size_t)row_width - 1;
+               sp = rrow + (size_t)((row_width - 1) >> 2);
+               dp = rrow + (size_t)row_width - 1;
                shift = (int)((3 - ((row_width + 3) & 0x03)) << 1);
                for (i = 0; i < row_width; i++)
                {
@@ -4567,8 +4823,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
             case 4:
             {
                gray = (gray & 0x0f) * 0x11;
-               sp = row + (size_t)((row_width - 1) >> 1);
-               dp = row + (size_t)row_width - 1;
+               sp = rrow + (size_t)((row_width - 1) >> 1);
+               dp = rrow + (size_t)row_width - 1;
                shift = (int)((1 - ((row_width + 1) & 0x01)) << 2);
                for (i = 0; i < row_width; i++)
                {
@@ -4602,8 +4858,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
          if (row_info->bit_depth == 8)
          {
             gray = gray & 0xff;
-            sp = row + (size_t)row_width - 1;
-            dp = row + ((size_t)row_width << 1) - 1;
+            sp = rrow + (size_t)row_width - 1;
+            dp = rrow + ((size_t)row_width << 1) - 1;
 
             for (i = 0; i < row_width; i++)
             {
@@ -4621,8 +4877,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
          {
             unsigned int gray_high = (gray >> 8) & 0xff;
             unsigned int gray_low = gray & 0xff;
-            sp = row + row_info->rowbytes - 1;
-            dp = row + (row_info->rowbytes << 1) - 1;
+            sp = rrow + row_info->rowbytes - 1;
+            dp = rrow + (row_info->rowbytes << 1) - 1;
             for (i = 0; i < row_width; i++)
             {
                if ((*(sp - 1) & 0xffU) == gray_high &&
@@ -4658,8 +4914,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
          png_byte red = (png_byte)(trans_color->red & 0xff);
          png_byte green = (png_byte)(trans_color->green & 0xff);
          png_byte blue = (png_byte)(trans_color->blue & 0xff);
-         sp = row + (size_t)row_info->rowbytes - 1;
-         dp = row + ((size_t)row_width << 2) - 1;
+         sp = rrow + (size_t)row_info->rowbytes - 1;
+         dp = rrow + ((size_t)row_width << 2) - 1;
          for (i = 0; i < row_width; i++)
          {
             if (*(sp - 2) == red && *(sp - 1) == green && *(sp) == blue)
@@ -4681,8 +4937,8 @@ png_do_expand(png_row_info *row_info, png_byte *row,
          png_byte red_low = (png_byte)(trans_color->red & 0xff);
          png_byte green_low = (png_byte)(trans_color->green & 0xff);
          png_byte blue_low = (png_byte)(trans_color->blue & 0xff);
-         sp = row + row_info->rowbytes - 1;
-         dp = row + ((size_t)row_width << 3) - 1;
+         sp = rrow + row_info->rowbytes - 1;
+         dp = rrow + ((size_t)row_width << 3) - 1;
          for (i = 0; i < row_width; i++)
          {
             if (*(sp - 5) == red_high &&
@@ -4725,11 +4981,16 @@ png_do_expand(png_row_info *row_info, png_byte *row,
 static void
 png_do_expand_16(png_row_info *row_info, png_byte *row)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    if (row_info->bit_depth == 8 &&
       row_info->color_type != PNG_COLOR_TYPE_PALETTE)
    {
-      /* The row have a sequence of bytes containing [0..255] and we need
-       * to turn it into another row containing [0..65535], to do this we
+      /* The rrow have a sequence of bytes containing [0..255] and we need
+       * to turn it into another rrow containing [0..65535], to do this we
        * calculate:
        *
        *  (input / 255) * 65535
@@ -4737,7 +4998,7 @@ png_do_expand_16(png_row_info *row_info, png_byte *row)
        *  Which happens to be exactly input * 257 and this can be achieved
        *  simply by byte replication in place (copying backwards).
        */
-      png_byte *sp = row + row_info->rowbytes; /* source, last byte + 1 */
+      png_byte *sp = rrow + row_info->rowbytes; /* source, last byte + 1 */
       png_byte *dp = sp + row_info->rowbytes;  /* destination, end + 1 */
       while (dp > sp)
       {
@@ -4756,19 +5017,31 @@ static void
 png_do_quantize(png_row_info *row_info, png_byte *row,
     const png_byte *palette_lookup, const png_byte *quantize_lookup)
 {
+   #ifdef __SAFE_C__
+   png_byte * __bidi_indexable rrow = png_row_view(row, row_info->rowbytes);
+   #else
+   png_byte *rrow = row;
+   #endif
    png_byte *sp, *dp;
    png_uint_32 i;
    png_uint_32 row_width=row_info->width;
 
    png_debug(1, "in png_do_quantize");
+#ifdef __SAFE_C__
+   const png_byte * __bidi_indexable pl = forge_cbytes(palette_lookup, (size_t)1 << (PNG_QUANTIZE_RED_BITS + PNG_QUANTIZE_GREEN_BITS + PNG_QUANTIZE_BLUE_BITS));
+   const png_byte * __bidi_indexable ql = forge_cbytes(quantize_lookup, 256);
+#else
+   const png_byte *pl = palette_lookup;
+   const png_byte *ql = quantize_lookup;
+#endif
 
    if (row_info->bit_depth == 8)
    {
       if (row_info->color_type == PNG_COLOR_TYPE_RGB && palette_lookup)
       {
          int r, g, b, p;
-         sp = row;
-         dp = row;
+         sp = rrow;
+         dp = rrow;
          for (i = 0; i < row_width; i++)
          {
             r = *sp++;
@@ -4791,7 +5064,7 @@ png_do_quantize(png_row_info *row_info, png_byte *row,
                 ((b >> (8 - PNG_QUANTIZE_BLUE_BITS)) &
                 ((1 << PNG_QUANTIZE_BLUE_BITS) - 1));
 
-            *dp++ = palette_lookup[p];
+            *dp++ = pl[p];
          }
 
          row_info->color_type = PNG_COLOR_TYPE_PALETTE;
@@ -4804,8 +5077,8 @@ png_do_quantize(png_row_info *row_info, png_byte *row,
          palette_lookup != NULL)
       {
          int r, g, b, p;
-         sp = row;
-         dp = row;
+         sp = rrow;
+         dp = rrow;
          for (i = 0; i < row_width; i++)
          {
             r = *sp++;
@@ -4822,7 +5095,7 @@ png_do_quantize(png_row_info *row_info, png_byte *row,
                 ((b >> (8 - PNG_QUANTIZE_BLUE_BITS)) &
                 ((1 << PNG_QUANTIZE_BLUE_BITS) - 1));
 
-            *dp++ = palette_lookup[p];
+            *dp++ = pl[p];
          }
 
          row_info->color_type = PNG_COLOR_TYPE_PALETTE;
@@ -4834,11 +5107,11 @@ png_do_quantize(png_row_info *row_info, png_byte *row,
       else if (row_info->color_type == PNG_COLOR_TYPE_PALETTE &&
          quantize_lookup)
       {
-         sp = row;
+         sp = rrow;
 
          for (i = 0; i < row_width; i++, sp++)
          {
-            *sp = quantize_lookup[*sp];
+            *sp = ql[*sp];
          }
       }
    }
@@ -4891,19 +5164,21 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
           */
          if (!png_target_do_expand_palette(png_ptr, row_info))
 #endif
-         png_do_expand_palette(row_info, png_ptr->row_buf + 1,
-             png_ptr->palette, png_ptr->trans_alpha, png_ptr->num_trans);
+         /* palette is nonnull during palette expansion; trans_alpha is nonnull
+          * when num_trans > 0 and NULL otherwise (handled by the callee). */
+         PNG_UNSAFE_BEGIN png_do_expand_palette(row_info, (png_row_buf_view(png_ptr) + 1),
+             png_ptr->palette, png_ptr->trans_alpha, png_ptr->num_trans); PNG_UNSAFE_END;
       }
 
       else
       {
          if (png_ptr->num_trans != 0 &&
              (png_ptr->transformations & PNG_EXPAND_tRNS) != 0)
-            png_do_expand(row_info, png_ptr->row_buf + 1,
+            png_do_expand(row_info, (png_row_buf_view(png_ptr) + 1),
                 &(png_ptr->trans_color));
 
          else
-            png_do_expand(row_info, png_ptr->row_buf + 1, NULL);
+            png_do_expand(row_info, (png_row_buf_view(png_ptr) + 1), NULL);
       }
    }
 #endif
@@ -4913,7 +5188,7 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
        (png_ptr->transformations & PNG_COMPOSE) == 0 &&
        (row_info->color_type == PNG_COLOR_TYPE_RGB_ALPHA ||
        row_info->color_type == PNG_COLOR_TYPE_GRAY_ALPHA))
-      png_do_strip_channel(row_info, png_ptr->row_buf + 1,
+      png_do_strip_channel(row_info, (png_row_buf_view(png_ptr) + 1),
           0 /* at_start == false, because SWAP_ALPHA happens later */);
 #endif
 
@@ -4922,7 +5197,7 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
    {
       int rgb_error =
           png_do_rgb_to_gray(png_ptr, row_info,
-              png_ptr->row_buf + 1);
+              (png_row_buf_view(png_ptr) + 1));
 
       if (rgb_error != 0)
       {
@@ -4975,13 +5250,13 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
     */
    if ((png_ptr->transformations & PNG_GRAY_TO_RGB) != 0 &&
        (png_ptr->mode & PNG_BACKGROUND_IS_GRAY) == 0)
-      png_do_gray_to_rgb(row_info, png_ptr->row_buf + 1);
+      png_do_gray_to_rgb(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #if defined(PNG_READ_BACKGROUND_SUPPORTED) ||\
    defined(PNG_READ_ALPHA_MODE_SUPPORTED)
    if ((png_ptr->transformations & PNG_COMPOSE) != 0)
-      png_do_compose(row_info, png_ptr->row_buf + 1, png_ptr);
+      png_do_compose(row_info, (png_row_buf_view(png_ptr) + 1), png_ptr);
 #endif
 
 #ifdef PNG_READ_GAMMA_SUPPORTED
@@ -5003,7 +5278,7 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
        * RGB_TO_GRAY will do the transform.
        */
        (png_ptr->color_type != PNG_COLOR_TYPE_PALETTE))
-      png_do_gamma(row_info, png_ptr->row_buf + 1, png_ptr);
+      png_do_gamma(row_info, (png_row_buf_view(png_ptr) + 1), png_ptr);
 #endif
 
 #ifdef PNG_READ_STRIP_ALPHA_SUPPORTED
@@ -5011,19 +5286,19 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
        (png_ptr->transformations & PNG_COMPOSE) != 0 &&
        (row_info->color_type == PNG_COLOR_TYPE_RGB_ALPHA ||
        row_info->color_type == PNG_COLOR_TYPE_GRAY_ALPHA))
-      png_do_strip_channel(row_info, png_ptr->row_buf + 1,
+      png_do_strip_channel(row_info, (png_row_buf_view(png_ptr) + 1),
           0 /* at_start == false, because SWAP_ALPHA happens later */);
 #endif
 
 #ifdef PNG_READ_ALPHA_MODE_SUPPORTED
    if ((png_ptr->transformations & PNG_ENCODE_ALPHA) != 0 &&
        (row_info->color_type & PNG_COLOR_MASK_ALPHA) != 0)
-      png_do_encode_alpha(row_info, png_ptr->row_buf + 1, png_ptr);
+      png_do_encode_alpha(row_info, (png_row_buf_view(png_ptr) + 1), png_ptr);
 #endif
 
 #ifdef PNG_READ_SCALE_16_TO_8_SUPPORTED
    if ((png_ptr->transformations & PNG_SCALE_16_TO_8) != 0)
-      png_do_scale_16_to_8(row_info, png_ptr->row_buf + 1);
+      png_do_scale_16_to_8(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_STRIP_16_TO_8_SUPPORTED
@@ -5032,12 +5307,12 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
     * calling the API or in a TRANSFORM flag) this is what happens.
     */
    if ((png_ptr->transformations & PNG_16_TO_8) != 0)
-      png_do_chop(row_info, png_ptr->row_buf + 1);
+      png_do_chop(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_QUANTIZE_SUPPORTED
    if ((png_ptr->transformations & PNG_QUANTIZE) != 0)
-      png_do_quantize(row_info, png_ptr->row_buf + 1,
+      png_do_quantize(row_info, (png_row_buf_view(png_ptr) + 1),
           png_ptr->palette_lookup, png_ptr->quantize_index);
 #endif /* READ_QUANTIZE */
 
@@ -5048,35 +5323,35 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
     * better accuracy results faster!)
     */
    if ((png_ptr->transformations & PNG_EXPAND_16) != 0)
-      png_do_expand_16(row_info, png_ptr->row_buf + 1);
+      png_do_expand_16(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_GRAY_TO_RGB_SUPPORTED
    /* NOTE: moved here in 1.5.4 (from much later in this list.) */
    if ((png_ptr->transformations & PNG_GRAY_TO_RGB) != 0 &&
        (png_ptr->mode & PNG_BACKGROUND_IS_GRAY) != 0)
-      png_do_gray_to_rgb(row_info, png_ptr->row_buf + 1);
+      png_do_gray_to_rgb(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_INVERT_SUPPORTED
    if ((png_ptr->transformations & PNG_INVERT_MONO) != 0)
-      png_do_invert(row_info, png_ptr->row_buf + 1);
+      png_do_invert(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_INVERT_ALPHA_SUPPORTED
    if ((png_ptr->transformations & PNG_INVERT_ALPHA) != 0)
-      png_do_read_invert_alpha(row_info, png_ptr->row_buf + 1);
+      png_do_read_invert_alpha(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_SHIFT_SUPPORTED
    if ((png_ptr->transformations & PNG_SHIFT) != 0)
-      png_do_unshift(row_info, png_ptr->row_buf + 1,
+      png_do_unshift(row_info, (png_row_buf_view(png_ptr) + 1),
           &(png_ptr->shift));
 #endif
 
 #ifdef PNG_READ_PACK_SUPPORTED
    if ((png_ptr->transformations & PNG_PACK) != 0)
-      png_do_unpack(row_info, png_ptr->row_buf + 1);
+      png_do_unpack(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_CHECK_FOR_INVALID_INDEX_SUPPORTED
@@ -5088,29 +5363,29 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
 
 #ifdef PNG_READ_BGR_SUPPORTED
    if ((png_ptr->transformations & PNG_BGR) != 0)
-      png_do_bgr(row_info, png_ptr->row_buf + 1);
+      png_do_bgr(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_PACKSWAP_SUPPORTED
    if ((png_ptr->transformations & PNG_PACKSWAP) != 0)
-      png_do_packswap(row_info, png_ptr->row_buf + 1);
+      png_do_packswap(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_FILLER_SUPPORTED
    if ((png_ptr->transformations & PNG_FILLER) != 0)
-      png_do_read_filler(row_info, png_ptr->row_buf + 1,
+      png_do_read_filler(row_info, (png_row_buf_view(png_ptr) + 1),
           (png_uint_32)png_ptr->filler, png_ptr->flags);
 #endif
 
 #ifdef PNG_READ_SWAP_ALPHA_SUPPORTED
    if ((png_ptr->transformations & PNG_SWAP_ALPHA) != 0)
-      png_do_read_swap_alpha(row_info, png_ptr->row_buf + 1);
+      png_do_read_swap_alpha(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 
 #ifdef PNG_READ_16BIT_SUPPORTED
 #ifdef PNG_READ_SWAP_SUPPORTED
    if ((png_ptr->transformations & PNG_SWAP_BYTES) != 0)
-      png_do_swap(row_info, png_ptr->row_buf + 1);
+      png_do_swap(row_info, (png_row_buf_view(png_ptr) + 1));
 #endif
 #endif
 
@@ -5127,7 +5402,7 @@ png_do_read_transformations(png_struct *png_ptr, png_row_info *row_info)
                 /*  png_byte bit_depth;      bit depth of samples */
                 /*  png_byte channels;       number of channels (1-4) */
                 /*  png_byte pixel_depth;    bits per pixel (depth*channels) */
-             png_ptr->row_buf + 1);    /* start of pixel data for row */
+             (png_row_buf_view(png_ptr) + 1));    /* start of pixel data for row */
 #ifdef PNG_USER_TRANSFORM_PTR_SUPPORTED
       if (png_ptr->user_transform_depth != 0)
          row_info->bit_depth = png_ptr->user_transform_depth;

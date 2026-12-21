@@ -33,13 +33,17 @@
 #define png_ldr(type,pointer)\
    (temp_pointer = png_ptr(type,pointer), *temp_pointer)
 
-static void
+/* Safe C 0.5.27: these kernels use unchecked row cursors only after libpng's
+ * rowbytes/alignment checks.  The NEON builtins cannot be checked by Safe C,
+ * so the function-level trust boundary is limited to these filter routines. */
+
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_up_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   png_byte *rp_stop = row + row_info->rowbytes;
-   const png_byte *pp = prev_row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
+   const png_byte * PNG_UNSAFE_INDEXABLE pp = prev_row;
 
    png_debug(1, "in png_read_filter_row_up_neon");
 
@@ -54,12 +58,12 @@ png_read_filter_row_up_neon(png_row_info *row_info, png_byte *row,
    }
 }
 
-static void
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_sub3_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   png_byte *rp_stop = row + row_info->rowbytes;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
 
    uint8x16_t vtmp = vld1q_u8(rp);
    uint8x8x2_t *vrpt = png_ptr(uint8x8x2_t, &vtmp);
@@ -101,12 +105,12 @@ png_read_filter_row_sub3_neon(png_row_info *row_info, png_byte *row,
    PNG_UNUSED(prev_row)
 }
 
-static void
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_sub4_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   png_byte *rp_stop = row + row_info->rowbytes;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
 
    uint8x8x4_t vdest;
    vdest.val[3] = vdup_n_u8(0);
@@ -133,13 +137,13 @@ png_read_filter_row_sub4_neon(png_row_info *row_info, png_byte *row,
    PNG_UNUSED(prev_row)
 }
 
-static void
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_avg3_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   const png_byte *pp = prev_row;
-   png_byte *rp_stop = row + row_info->rowbytes;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   const png_byte * PNG_UNSAFE_INDEXABLE pp = prev_row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
 
    uint8x16_t vtmp;
    uint8x8x2_t *vrpt;
@@ -201,13 +205,13 @@ png_read_filter_row_avg3_neon(png_row_info *row_info, png_byte *row,
    }
 }
 
-static void
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_avg4_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   png_byte *rp_stop = row + row_info->rowbytes;
-   const png_byte *pp = prev_row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
+   const png_byte * PNG_UNSAFE_INDEXABLE pp = prev_row;
 
    uint8x8x4_t vdest;
    vdest.val[3] = vdup_n_u8(0);
@@ -243,7 +247,7 @@ png_read_filter_row_avg4_neon(png_row_info *row_info, png_byte *row,
    }
 }
 
-static uint8x8_t
+PNG_SIMD_UNSAFE static uint8x8_t
 paeth(uint8x8_t a, uint8x8_t b, uint8x8_t c)
 {
    uint8x8_t d, e;
@@ -270,13 +274,13 @@ paeth(uint8x8_t a, uint8x8_t b, uint8x8_t c)
    return e;
 }
 
-static void
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_paeth3_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   const png_byte *pp = prev_row;
-   png_byte *rp_stop = row + row_info->rowbytes;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   const png_byte * PNG_UNSAFE_INDEXABLE pp = prev_row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
 
    uint8x16_t vtmp;
    uint8x8x2_t *vrpt;
@@ -338,13 +342,13 @@ png_read_filter_row_paeth3_neon(png_row_info *row_info, png_byte *row,
    }
 }
 
-static void
+PNG_SIMD_UNSAFE static void
 png_read_filter_row_paeth4_neon(png_row_info *row_info, png_byte *row,
     const png_byte *prev_row)
 {
-   png_byte *rp = row;
-   png_byte *rp_stop = row + row_info->rowbytes;
-   const png_byte *pp = prev_row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp = row;
+   png_byte * PNG_UNSAFE_INDEXABLE rp_stop = rp + row_info->rowbytes;
+   const png_byte * PNG_UNSAFE_INDEXABLE pp = prev_row;
 
    uint8x8_t vlast = vdup_n_u8(0);
    uint8x8x4_t vdest;

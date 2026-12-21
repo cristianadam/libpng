@@ -90,7 +90,15 @@ png_sig_cmp(const png_byte *sig, size_t start, size_t num_to_check)
    if (num_to_check > 8 - start)
       num_to_check = 8 - start;
 
+#ifdef __SAFE_C__
+   {
+      const png_byte * __bidi_indexable sv;
+      PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(const png_byte *, sig, 8); PNG_UNSAFE_END; /* sig is caller-supplied; start/num_to_check clamped to 8 above */
+      return memcmp(&sv[start], &png_signature[start], num_to_check);
+   }
+#else
    return memcmp(&sig[start], &png_signature[start], num_to_check);
+#endif
 }
 
 #endif /* READ */
@@ -104,7 +112,7 @@ png_zalloc,(voidpf png_ptr, uInt items, uInt size),
    size_t num_bytes = size;
 
    if (png_ptr == NULL)
-      return NULL;
+      return NULL; /* png_ptr may be NULL (declared _Nullable) */
 
    /* This check against overflow is vestigial, dating back from
     * the old times when png_zalloc used to be an exported function.
@@ -114,20 +122,20 @@ png_zalloc,(voidpf png_ptr, uInt items, uInt size),
     */
    if (size != 0 && items >= (~(size_t)0) / size)
    {
-      png_warning(png_voidcast(png_struct *, png_ptr),
-                  "Potential overflow in png_zalloc()");
-      return NULL;
+      PNG_UNSAFE_BEGIN png_warning(png_voidcast(png_struct *, png_ptr),
+                  "Potential overflow in png_zalloc()"); PNG_UNSAFE_END; /* png_ptr is the voidpf passed by zlib, always a png_struct* */
+      return NULL; /* allocation may fail (declared _Nullable) */
    }
 
    num_bytes *= items;
-   return png_malloc_warn(png_voidcast(png_struct *, png_ptr), num_bytes);
+   PNG_UNSAFE_BEGIN return png_malloc_warn(png_voidcast(png_struct *, png_ptr), num_bytes); PNG_UNSAFE_END; /* png_ptr is the voidpf passed by zlib, always a png_struct* */
 }
 
 /* Function to free memory for zlib */
 void /* PRIVATE */
 png_zfree(voidpf png_ptr, voidpf ptr)
 {
-   png_free(png_voidcast(const png_struct *,png_ptr), ptr);
+   PNG_UNSAFE_BEGIN png_free(png_voidcast(const png_struct *,png_ptr), ptr); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
 }
 
 /* Reset the CRC variable to 32 bits of 1's.  Care must be taken
@@ -146,7 +154,7 @@ png_reset_crc(png_struct *png_ptr)
  * trouble of calculating it.
  */
 void /* PRIVATE */
-png_calculate_crc(png_struct *png_ptr, const png_byte *ptr, size_t length)
+png_calculate_crc(png_struct *png_ptr, const png_byte * PNG_NULLABLE ptr, size_t length)
 {
    int need_crc = 1;
 
@@ -170,6 +178,11 @@ png_calculate_crc(png_struct *png_ptr, const png_byte *ptr, size_t length)
     */
    if (need_crc != 0 && length > 0)
    {
+#ifdef __SAFE_C__
+      const png_byte * __bidi_indexable pv;
+      PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(const png_byte *, ptr, length); PNG_UNSAFE_END; /* ptr/length are the caller's CRC buffer */
+      ptr = pv;
+#endif
       uLong crc = png_ptr->crc; /* Should never issue a warning */
 
       do
@@ -180,13 +193,21 @@ png_calculate_crc(png_struct *png_ptr, const png_byte *ptr, size_t length)
             safe_length = (uInt)-1; /* evil, but safe */
 #endif
 
+#ifdef __SAFE_C__
+         crc = crc32(crc, pv, safe_length);
+#else
          crc = crc32(crc, ptr, safe_length);
+#endif
 
          /* The following should never issue compiler warnings; if they do the
           * target system has characteristics that will probably violate other
           * assumptions within the libpng code.
           */
+#ifdef __SAFE_C__
+         pv += safe_length;
+#else
          ptr += safe_length;
+#endif
          length -= safe_length;
       }
       while (length > 0);
@@ -209,24 +230,24 @@ png_user_version_check(png_struct *png_ptr, const char *user_png_ver)
 
    if (user_png_ver != NULL)
    {
-      int i = -1;
+      const char *up = user_png_ver;
+      const char *lp = PNG_LIBPNG_VER_STRING;
       int found_dots = 0;
 
       do
       {
-         i++;
-         if (user_png_ver[i] != PNG_LIBPNG_VER_STRING[i])
-            png_ptr->flags |= PNG_FLAG_LIBRARY_MISMATCH;
-         if (user_png_ver[i] == '.')
+         if (*up != *lp)
+            png_set_flags(png_ptr, png_flags_of(png_ptr) | PNG_FLAG_LIBRARY_MISMATCH);
+         if (*up == '.')
             found_dots++;
-      } while (found_dots < 2 && user_png_ver[i] != 0 &&
-            PNG_LIBPNG_VER_STRING[i] != 0);
+         up++; lp++;
+      } while (found_dots < 2 && *up != 0 && *lp != 0);
    }
 
    else
-      png_ptr->flags |= PNG_FLAG_LIBRARY_MISMATCH;
+      png_set_flags(png_ptr, png_flags_of(png_ptr) | PNG_FLAG_LIBRARY_MISMATCH);
 
-   if ((png_ptr->flags & PNG_FLAG_LIBRARY_MISMATCH) != 0)
+   if ((png_flags_of(png_ptr) & PNG_FLAG_LIBRARY_MISMATCH) != 0)
    {
 #ifdef PNG_WARNINGS_SUPPORTED
       size_t pos = 0;
@@ -239,7 +260,7 @@ png_user_version_check(png_struct *png_ptr, const char *user_png_ver)
       pos = png_safecat(m, (sizeof m), pos, PNG_LIBPNG_VER_STRING);
       PNG_UNUSED(pos)
 
-      png_warning(png_ptr, m);
+      PNG_UNSAFE_BEGIN png_warning(png_ptr, m); PNG_UNSAFE_END; /* m is a local buffer; png_warning does not retain it */
 #endif
 
       return 0;
@@ -303,7 +324,9 @@ png_create_png_struct,(const char *user_png_ver, void *error_ptr,
    png_set_error_fn(&create_struct, error_ptr, error_fn, warn_fn);
 
 #  ifdef PNG_SETJMP_SUPPORTED
-      if (!setjmp(create_jmp_buf))
+      int create_sj;
+      PNG_UNSAFE_BEGIN create_sj = setjmp(create_jmp_buf); PNG_UNSAFE_END; /* setjmp/longjmp are the legacy error path; no frees between setjmp and longjmp here */
+      if (!create_sj)
 #  endif
       {
 #  ifdef PNG_SETJMP_SUPPORTED
@@ -314,14 +337,15 @@ png_create_png_struct,(const char *user_png_ver, void *error_ptr,
           */
          create_struct.jmp_buf_ptr = &create_jmp_buf;
          create_struct.jmp_buf_size = 0; /*stack allocation*/
-         create_struct.longjmp_fn = longjmp;
+         PNG_UNSAFE_BEGIN create_struct.longjmp_fn = longjmp; PNG_UNSAFE_END; /* legacy longjmp error handler, installed only until allocation succeeds */
 #  endif
          /* Call the general version checker (shared with read and write code):
           */
          if (png_user_version_check(&create_struct, user_png_ver) != 0)
          {
-            png_struct *png_ptr = png_voidcast(png_struct *,
-                png_malloc_warn(&create_struct, (sizeof *png_ptr)));
+            png_struct * PNG_SINGLE png_ptr;
+            PNG_UNSAFE_BEGIN png_ptr = png_voidcast(png_struct *,
+                png_malloc_warn(&create_struct, (sizeof *png_ptr))); PNG_UNSAFE_END; /* fresh allocation of sizeof(png_struct) */
 
             if (png_ptr != NULL)
             {
@@ -330,16 +354,16 @@ png_create_png_struct,(const char *user_png_ver, void *error_ptr,
                 */
                create_struct.zstream.zalloc = png_zalloc;
                create_struct.zstream.zfree = png_zfree;
-               create_struct.zstream.opaque = png_ptr;
+               PNG_UNSAFE_BEGIN create_struct.zstream.opaque = png_ptr; PNG_UNSAFE_END; /* zstream.opaque is a void* back-pointer to the png_struct just allocated */
 
 #              ifdef PNG_SETJMP_SUPPORTED
                /* Eliminate the local error handling: */
                create_struct.jmp_buf_ptr = NULL;
                create_struct.jmp_buf_size = 0;
-               create_struct.longjmp_fn = 0;
+               PNG_UNSAFE_BEGIN create_struct.longjmp_fn = 0; PNG_UNSAFE_END; /* clearing the legacy longjmp handler */
 #              endif
 
-               *png_ptr = create_struct;
+               PNG_UNSAFE_BEGIN *png_ptr = create_struct; PNG_UNSAFE_END; /* copying the fully-initialized create_struct into the fresh allocation */
 
                /* This is the successful return point */
                return png_ptr;
@@ -350,7 +374,7 @@ png_create_png_struct,(const char *user_png_ver, void *error_ptr,
    /* A longjmp because of a bug in the application storage allocator or a
     * simple failure to allocate the png_struct.
     */
-   return NULL;
+   return NULL; /* creation may legitimately fail (declared _Nullable) */
 }
 
 /* Allocate the memory for an info_struct for the application. */
@@ -358,25 +382,25 @@ PNG_FUNCTION(png_info *,
 png_create_info_struct,(const png_struct *png_ptr),
     PNG_ALLOCATED)
 {
-   png_info *info_ptr;
+   png_info * PNG_SINGLE info_ptr;
 
    png_debug(1, "in png_create_info_struct");
 
    if (png_ptr == NULL)
-      return NULL;
+      return NULL; /* png_ptr may be NULL (declared _Nullable) */
 
    /* Use the internal API that does not (or at least should not) error out, so
     * that this call always returns ok.  The application typically sets up the
     * error handling *after* creating the info_struct because this is the way it
     * has always been done in 'example.c'.
     */
-   info_ptr = png_voidcast(png_info *, png_malloc_base(png_ptr,
-       (sizeof *info_ptr)));
+   PNG_UNSAFE_BEGIN info_ptr = png_voidcast(png_info *, png_malloc_base(png_ptr,
+       (sizeof *info_ptr))); PNG_UNSAFE_END; /* fresh allocation of sizeof(png_info) */
 
    if (info_ptr != NULL)
       memset(info_ptr, 0, (sizeof *info_ptr));
 
-   return info_ptr;
+   return info_ptr; /* allocation may legitimately fail (declared _Nullable) */
 }
 
 /* This function frees the memory associated with a single info struct.
@@ -408,11 +432,11 @@ png_destroy_info_struct(const png_struct *png_ptr, png_info **info_ptr_ptr)
        * An infinite loop may result if it then tries to free the same info
        * ptr.
        */
-      *info_ptr_ptr = NULL;
+      PNG_UNSAFE_BEGIN *info_ptr_ptr = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
 
       png_free_data(png_ptr, info_ptr, PNG_FREE_ALL, -1);
       memset(info_ptr, 0, (sizeof *info_ptr));
-      png_free(png_ptr, info_ptr);
+      PNG_UNSAFE_BEGIN png_free(png_ptr, info_ptr); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
    }
 }
 
@@ -429,7 +453,7 @@ PNG_FUNCTION(void,
 png_info_init_3,(png_info **ptr_ptr, size_t png_info_struct_size),
     PNG_DEPRECATED)
 {
-   png_info *info_ptr = *ptr_ptr;
+   png_info * PNG_SINGLE info_ptr = *ptr_ptr;
 
    png_debug(1, "in png_info_init_3");
 
@@ -438,14 +462,14 @@ png_info_init_3,(png_info **ptr_ptr, size_t png_info_struct_size),
 
    if ((sizeof (png_info)) > png_info_struct_size)
    {
-      *ptr_ptr = NULL;
+      PNG_UNSAFE_BEGIN *ptr_ptr = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       /* The following line is why this API should not be used: */
       free(info_ptr);
-      info_ptr = png_voidcast(png_info *, png_malloc_base(NULL,
-          (sizeof *info_ptr)));
+      PNG_UNSAFE_BEGIN info_ptr = png_voidcast(png_info *, png_malloc_base(NULL,
+          (sizeof *info_ptr))); PNG_UNSAFE_END; /* deprecated API: system allocator, may fail */
       if (info_ptr == NULL)
          return;
-      *ptr_ptr = info_ptr;
+      PNG_UNSAFE_BEGIN *ptr_ptr = info_ptr; PNG_UNSAFE_END; /* may be NULL-checked above */
    }
 
    /* Set everything to 0 */
@@ -498,8 +522,8 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
          for (i = 0; i < info_ptr->num_text; i++)
             png_free(png_ptr, info_ptr->text[i].key);
 
-         png_free(png_ptr, info_ptr->text);
-         info_ptr->text = NULL;
+         PNG_UNSAFE_BEGIN png_free(png_ptr, info_ptr->text); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
+         PNG_UNSAFE_BEGIN info_ptr->text = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
          info_ptr->num_text = 0;
          info_ptr->max_text = 0;
       }
@@ -542,10 +566,16 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
          {
             int i;
 
+#ifdef __SAFE_C__
+            png_charp * __bidi_indexable pv;
+            PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(png_charp *,  info_ptr->pcal_params, ((size_t)(((size_t)(info_ptr->pcal_nparams))) * sizeof(*((png_charp *)0)))); PNG_UNSAFE_END; /* pcal_params has pcal_nparams entries */
+#else
+            png_charp *pv = info_ptr->pcal_params;
+#endif
             for (i = 0; i < info_ptr->pcal_nparams; i++)
-               png_free(png_ptr, info_ptr->pcal_params[i]);
+               png_free(png_ptr, pv[i]);
 
-            png_free(png_ptr, info_ptr->pcal_params);
+            PNG_UNSAFE_BEGIN png_free(png_ptr, info_ptr->pcal_params); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
             info_ptr->pcal_params = NULL;
          }
       info_ptr->valid &= ~PNG_INFO_pCAL;
@@ -559,7 +589,7 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
       png_free(png_ptr, info_ptr->iccp_name);
       png_free(png_ptr, info_ptr->iccp_profile);
       info_ptr->iccp_name = NULL;
-      info_ptr->iccp_profile = NULL;
+      PNG_UNSAFE_BEGIN info_ptr->iccp_profile = NULL; info_ptr->iccp_proflen = 0; PNG_UNSAFE_END; /* clearing counted pointer and its count together */
       info_ptr->valid &= ~PNG_INFO_iCCP;
    }
 #endif
@@ -571,23 +601,35 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
    {
       if (num != -1)
       {
-         png_free(png_ptr, info_ptr->splt_palettes[num].name);
-         png_free(png_ptr, info_ptr->splt_palettes[num].entries);
-         info_ptr->splt_palettes[num].name = NULL;
-         info_ptr->splt_palettes[num].entries = NULL;
+#ifdef __SAFE_C__
+         png_sPLT_t * __bidi_indexable sv;
+         PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(png_sPLT_t *,  info_ptr->splt_palettes, ((size_t)(((size_t)(info_ptr->splt_palettes_num))) * sizeof(*((png_sPLT_t *)0)))); PNG_UNSAFE_END; /* splt_palettes has splt_palettes_num entries */
+#else
+         png_sPLT_t *sv = info_ptr->splt_palettes;
+#endif
+         png_free(png_ptr, sv[num].name);
+         png_free(png_ptr, sv[num].entries);
+         sv[num].name = NULL;
+         PNG_UNSAFE_BEGIN sv[num].entries = NULL; sv[num].nentries = 0; PNG_UNSAFE_END; /* clearing counted pointer and its count together */
       }
 
       else
       {
          int i;
 
+#ifdef __SAFE_C__
+         png_sPLT_t * __bidi_indexable sv;
+         PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(png_sPLT_t *,  info_ptr->splt_palettes, ((size_t)(((size_t)(info_ptr->splt_palettes_num))) * sizeof(*((png_sPLT_t *)0)))); PNG_UNSAFE_END; /* splt_palettes has splt_palettes_num entries */
+#else
+         png_sPLT_t *sv = info_ptr->splt_palettes;
+#endif
          for (i = 0; i < info_ptr->splt_palettes_num; i++)
          {
-            png_free(png_ptr, info_ptr->splt_palettes[i].name);
-            png_free(png_ptr, info_ptr->splt_palettes[i].entries);
+            png_free(png_ptr, sv[i].name);
+            png_free(png_ptr, sv[i].entries);
          }
 
-         png_free(png_ptr, info_ptr->splt_palettes);
+         PNG_UNSAFE_BEGIN png_free(png_ptr, info_ptr->splt_palettes); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
          info_ptr->splt_palettes = NULL;
          info_ptr->splt_palettes_num = 0;
          info_ptr->valid &= ~PNG_INFO_sPLT;
@@ -601,18 +643,30 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
    {
       if (num != -1)
       {
-          png_free(png_ptr, info_ptr->unknown_chunks[num].data);
-          info_ptr->unknown_chunks[num].data = NULL;
+#ifdef __SAFE_C__
+          png_unknown_chunk * __bidi_indexable uv;
+          PNG_UNSAFE_BEGIN uv = __unsafe_forge_bidi_indexable(png_unknown_chunk *,  info_ptr->unknown_chunks, ((size_t)(((size_t)(info_ptr->unknown_chunks_num))) * sizeof(*((png_unknown_chunk *)0)))); PNG_UNSAFE_END; /* unknown_chunks has unknown_chunks_num entries */
+#else
+          png_unknown_chunk *uv = info_ptr->unknown_chunks;
+#endif
+          png_free(png_ptr, uv[num].data);
+          uv[num].data = NULL;
       }
 
       else
       {
          int i;
 
+#ifdef __SAFE_C__
+         png_unknown_chunk * __bidi_indexable uv;
+         PNG_UNSAFE_BEGIN uv = __unsafe_forge_bidi_indexable(png_unknown_chunk *,  info_ptr->unknown_chunks, ((size_t)(((size_t)(info_ptr->unknown_chunks_num))) * sizeof(*((png_unknown_chunk *)0)))); PNG_UNSAFE_END; /* unknown_chunks has unknown_chunks_num entries */
+#else
+         png_unknown_chunk *uv = info_ptr->unknown_chunks;
+#endif
          for (i = 0; i < info_ptr->unknown_chunks_num; i++)
-            png_free(png_ptr, info_ptr->unknown_chunks[i].data);
+            png_free(png_ptr, uv[i].data);
 
-         png_free(png_ptr, info_ptr->unknown_chunks);
+         PNG_UNSAFE_BEGIN png_free(png_ptr, info_ptr->unknown_chunks); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
          info_ptr->unknown_chunks = NULL;
          info_ptr->unknown_chunks_num = 0;
       }
@@ -646,7 +700,7 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
    if (((mask & PNG_FREE_PLTE) & info_ptr->free_me) != 0)
    {
       png_free(png_ptr, info_ptr->palette);
-      info_ptr->palette = NULL;
+      PNG_UNSAFE_BEGIN info_ptr->palette = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
       info_ptr->valid &= ~PNG_INFO_PLTE;
       info_ptr->num_palette = 0;
    }
@@ -658,10 +712,16 @@ png_free_data(const png_struct *png_ptr, png_info *info_ptr, png_uint_32 mask,
       if (info_ptr->row_pointers != NULL)
       {
          png_uint_32 row;
+#ifdef __SAFE_C__
+         png_byte ** __bidi_indexable rv;
+         PNG_UNSAFE_BEGIN rv = __unsafe_forge_bidi_indexable(png_byte **,  info_ptr->row_pointers, ((size_t)(((size_t)(info_ptr->height))) * sizeof(*((png_byte **)0)))); PNG_UNSAFE_END; /* row_pointers has height entries */
+#else
+         png_byte **rv = info_ptr->row_pointers;
+#endif
          for (row = 0; row < info_ptr->height; row++)
-            png_free(png_ptr, info_ptr->row_pointers[row]);
+            png_free(png_ptr, rv[row]);
 
-         png_free(png_ptr, info_ptr->row_pointers);
+         PNG_UNSAFE_BEGIN png_free(png_ptr, info_ptr->row_pointers); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
          info_ptr->row_pointers = NULL;
       }
       info_ptr->valid &= ~PNG_INFO_IDAT;
@@ -683,9 +743,9 @@ void *
 png_get_io_ptr(const png_struct *png_ptr)
 {
    if (png_ptr == NULL)
-      return NULL;
+      return NULL; /* png_ptr may be NULL (declared _Nullable) */
 
-   return png_ptr->io_ptr;
+   return png_ptr->io_ptr; /* io_ptr may legitimately be NULL (declared _Nullable) */
 }
 
 #if defined(PNG_READ_SUPPORTED) || defined(PNG_WRITE_SUPPORTED)
@@ -704,7 +764,7 @@ png_init_io(png_struct *png_ptr, FILE *fp)
    if (png_ptr == NULL)
       return;
 
-   png_ptr->io_ptr = (void *)fp;
+   PNG_UNSAFE_BEGIN png_ptr->io_ptr = (void *)fp; PNG_UNSAFE_END; /* io_ptr stores the FILE* for the stdio handlers */
 }
 #  endif
 
@@ -722,7 +782,13 @@ png_init_io(png_struct *png_ptr, FILE *fp)
 void
 png_save_int_32(png_byte *buf, png_int_32 i)
 {
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable b4;
+   PNG_UNSAFE_BEGIN b4 = __unsafe_forge_bidi_indexable(png_byte *, buf, 4); PNG_UNSAFE_END; /* caller passes a 4-byte buffer for png_save_uint_32 */
+   png_save_uint_32(b4, (png_uint_32)i);
+#else
    png_save_uint_32(buf, (png_uint_32)i);
+#endif
 }
 #  endif
 
@@ -756,18 +822,18 @@ png_convert_to_rfc1123_buffer(char out[29], const png_time *ptime)
          APPEND_STRING(PNG_FORMAT_NUMBER(number_buf, format, (value)))
 #     define APPEND(ch) if (pos < 28) out[pos++] = (ch)
 
-      APPEND_NUMBER(PNG_NUMBER_FORMAT_u, (unsigned)ptime->day);
-      APPEND(' ');
-      APPEND_STRING(short_months[(ptime->month - 1)]);
-      APPEND(' ');
-      APPEND_NUMBER(PNG_NUMBER_FORMAT_u, ptime->year);
-      APPEND(' ');
-      APPEND_NUMBER(PNG_NUMBER_FORMAT_02u, (unsigned)ptime->hour);
-      APPEND(':');
-      APPEND_NUMBER(PNG_NUMBER_FORMAT_02u, (unsigned)ptime->minute);
-      APPEND(':');
-      APPEND_NUMBER(PNG_NUMBER_FORMAT_02u, (unsigned)ptime->second);
-      APPEND_STRING(" +0000"); /* This reliably terminates the buffer */
+      PNG_UNSAFE_BEGIN APPEND_NUMBER(PNG_NUMBER_FORMAT_u, (unsigned)ptime->day); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND(' '); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND_STRING(short_months[(ptime->month - 1)]); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND(' '); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND_NUMBER(PNG_NUMBER_FORMAT_u, ptime->year); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND(' '); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND_NUMBER(PNG_NUMBER_FORMAT_02u, (unsigned)ptime->hour); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND(':'); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND_NUMBER(PNG_NUMBER_FORMAT_02u, (unsigned)ptime->minute); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND(':'); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND_NUMBER(PNG_NUMBER_FORMAT_02u, (unsigned)ptime->second); PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
+      PNG_UNSAFE_BEGIN APPEND_STRING(" +0000"); /* This reliably terminates the buffer */ PNG_UNSAFE_END; /* APPEND_* writes into the local 29-byte out buffer via png_safecat; number_buf is a local array */
       PNG_UNUSED (pos)
 
 #     undef APPEND
@@ -884,12 +950,25 @@ png_build_grayscale_palette(int bit_depth, png_color *palette)
          break;
    }
 
+#ifdef __SAFE_C__
+   {
+      png_color * __bidi_indexable pv;
+      PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(png_color *,  palette, ((size_t)((size_t)num_palette) * sizeof(*((png_color *)0)))); PNG_UNSAFE_END; /* API contract: caller supplies 1<<bit_depth (= num_palette) png_color entries */
+      for (i = 0, v = 0; i < num_palette; i++, v += color_inc)
+      {
+         pv[i].red = (png_byte)(v & 0xff);
+         pv[i].green = (png_byte)(v & 0xff);
+         pv[i].blue = (png_byte)(v & 0xff);
+      }
+   }
+#else
    for (i = 0, v = 0; i < num_palette; i++, v += color_inc)
    {
       palette[i].red = (png_byte)(v & 0xff);
       palette[i].green = (png_byte)(v & 0xff);
       palette[i].blue = (png_byte)(v & 0xff);
    }
+#endif
 }
 #endif
 
@@ -903,21 +982,42 @@ png_handle_as_unknown(const png_struct *png_ptr, const png_byte *chunk_name)
    if (png_ptr == NULL || chunk_name == NULL || png_ptr->num_chunk_list == 0)
       return PNG_HANDLE_CHUNK_AS_DEFAULT;
 
+#ifdef __SAFE_C__
+   {
+      const png_byte * __bidi_indexable cv;
+      PNG_UNSAFE_BEGIN cv = __unsafe_forge_bidi_indexable(const png_byte *, png_ptr->chunk_list, png_ptr->num_chunk_list*5); PNG_UNSAFE_END; /* chunk_list has num_chunk_list 5-byte entries */
+      p_end = cv;
+      p = cv + png_ptr->num_chunk_list*5; /* beyond end */
+#else
    p_end = png_ptr->chunk_list;
    p = p_end + png_ptr->num_chunk_list*5; /* beyond end */
+#endif
 
    /* The code is the fifth byte after each four byte string.  Historically this
     * code was always searched from the end of the list, this is no longer
     * necessary because the 'set' routine handles duplicate entries correctly.
     */
+#ifdef __SAFE_C__
+      const png_byte * __bidi_indexable cnv;
+      PNG_UNSAFE_BEGIN cnv = __unsafe_forge_bidi_indexable(const png_byte *, chunk_name, 4); PNG_UNSAFE_END; /* only the 4-byte chunk name is read below (memcmp of 4) */
+#else
+      const png_byte *cnv = chunk_name;
+#endif
    do /* num_chunk_list > 0, so at least one */
    {
       p -= 5;
 
-      if (memcmp(chunk_name, p, 4) == 0)
-         return p[4];
+      {
+         int cm;
+         PNG_UNSAFE_BEGIN cm = memcmp(cnv, p, 4); PNG_UNSAFE_END; /* chunk_name/p are 4-byte chunk names from the caller/chunk_list */
+         if (cm == 0)
+            return p[4];
+      }
    }
    while (p > p_end);
+#ifdef __SAFE_C__
+   }
+#endif
 
    /* This means that known chunks should be processed and unknown chunks should
     * be handled according to the value of png_ptr->unknown_default; this can be
@@ -1478,12 +1578,23 @@ png_icc_tag_char(png_uint_32 byte)
 static void
 png_icc_tag_name(char *name, png_uint_32 tag)
 {
+#ifdef __SAFE_C__
+   char * __bidi_indexable nv;
+   PNG_UNSAFE_BEGIN nv = __unsafe_forge_bidi_indexable(char *, name, 6); PNG_UNSAFE_END; /* name is a 6-byte tag buffer (message+pos, room for 6) */
+   nv[0] = '\'';
+   nv[1] = png_icc_tag_char(tag >> 24);
+   nv[2] = png_icc_tag_char(tag >> 16);
+   nv[3] = png_icc_tag_char(tag >>  8);
+   nv[4] = png_icc_tag_char(tag      );
+   nv[5] = '\'';
+#else
    name[0] = '\'';
    name[1] = png_icc_tag_char(tag >> 24);
    name[2] = png_icc_tag_char(tag >> 16);
    name[3] = png_icc_tag_char(tag >>  8);
    name[4] = png_icc_tag_char(tag      );
    name[5] = '\'';
+#endif
 }
 
 static int
@@ -1525,9 +1636,9 @@ png_icc_profile_error(const png_struct *png_ptr, const char *name,
    {
       char number[PNG_NUMBER_BUFFER_SIZE]; /* +24 = 114 */
 
-      pos = png_safecat(message, (sizeof message), pos,
+      PNG_UNSAFE_BEGIN pos = png_safecat(message, (sizeof message), pos,
           png_format_number(number, number+(sizeof number),
-          PNG_NUMBER_FORMAT_x, value));
+          PNG_NUMBER_FORMAT_x, value)); PNG_UNSAFE_END; /* number is a local buffer; png_format_number writes it before png_safecat reads it */
       pos = png_safecat(message, (sizeof message), pos, "h: "); /* +2 = 116 */
    }
 #  endif
@@ -1535,7 +1646,7 @@ png_icc_profile_error(const png_struct *png_ptr, const char *name,
    pos = png_safecat(message, (sizeof message), pos, reason);
    PNG_UNUSED(pos)
 
-   png_chunk_benign_error(png_ptr, message);
+   PNG_UNSAFE_BEGIN png_chunk_benign_error(png_ptr, message); PNG_UNSAFE_END; /* message is a local buffer; not retained */
 
    return 0;
 }
@@ -1582,24 +1693,30 @@ png_icc_check_header(const png_struct *png_ptr, const char *name,
    png_uint_32 profile_length,
    const png_byte *profile/* first 132 bytes only */, int color_type)
 {
+#ifdef __SAFE_C__
+   const png_byte * __bidi_indexable pv;
+   PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(const png_byte *, profile, profile_length); PNG_UNSAFE_END; /* profile has profile_length bytes (checked by caller) */
+#else
+   const png_byte *pv = profile;
+#endif
    png_uint_32 temp;
 
    /* Length check; this cannot be ignored in this code because profile_length
-    * is used later to check the tag table, so even if the profile seems over
+    * is used later to check the tag table, so even if the pv seems over
     * long profile_length from the caller must be correct.  The caller can fix
-    * this up on read or write by just passing in the profile header length.
+    * this up on read or write by just passing in the pv header length.
     */
-   temp = png_get_uint_32(profile);
+   temp = png_get_uint_32(pv);
    if (temp != profile_length)
       return png_icc_profile_error(png_ptr, name, temp,
-          "length does not match profile");
+          "length does not match pv");
 
-   temp = (png_uint_32) (*(profile+8));
+   temp = (png_uint_32) (*(pv+8));
    if (temp > 3 && (profile_length & 3))
       return png_icc_profile_error(png_ptr, name, profile_length,
           "invalid length");
 
-   temp = png_get_uint_32(profile+128); /* tag count: 12 bytes/tag */
+   temp = png_get_uint_32(pv+128); /* tag count: 12 bytes/tag */
    if (temp > 357913930 || /* (2^32-4-132)/12: maximum possible tag count */
       profile_length < 132+12*temp) /* truncated tag table */
       return png_icc_profile_error(png_ptr, name, temp,
@@ -1608,12 +1725,12 @@ png_icc_check_header(const png_struct *png_ptr, const char *name,
    /* The 'intent' must be valid or we can't store it, ICC limits the intent to
     * 16 bits.
     */
-   temp = png_get_uint_32(profile+64);
+   temp = png_get_uint_32(pv+64);
    if (temp >= 0xffff) /* The ICC limit */
       return png_icc_profile_error(png_ptr, name, temp,
           "invalid rendering intent");
 
-   /* This is just a warning because the profile may be valid in future
+   /* This is just a warning because the pv may be valid in future
     * versions.
     */
    if (temp >= PNG_sRGB_INTENT_LAST)
@@ -1622,7 +1739,7 @@ png_icc_check_header(const png_struct *png_ptr, const char *name,
 
    /* At this point the tag table can't be checked because it hasn't necessarily
     * been loaded; however, various header fields can be checked.  These checks
-    * are for values permitted by the PNG spec in an ICC profile; the PNG spec
+    * are for values permitted by the PNG spec in an ICC pv; the PNG spec
     * restricts the profiles that can be passed in an iCCP chunk (they must be
     * appropriate to processing PNG data!)
     */
@@ -1632,43 +1749,43 @@ png_icc_check_header(const png_struct *png_ptr, const char *name,
     * the header fields (just the known tags and the interpretation of the
     * data.)
     */
-   temp = png_get_uint_32(profile+36); /* signature 'ascp' */
+   temp = png_get_uint_32(pv+36); /* signature 'ascp' */
    if (temp != 0x61637370)
       return png_icc_profile_error(png_ptr, name, temp,
           "invalid signature");
 
    /* Currently the PCS illuminant/adopted white point (the computational
     * white point) are required to be D50,
-    * however the profile contains a record of the illuminant so perhaps ICC
+    * however the pv contains a record of the illuminant so perhaps ICC
     * expects to be able to change this in the future (despite the rationale in
     * the introduction for using a fixed PCS adopted white.)  Consequently the
     * following is just a warning.
     */
-   if (memcmp(profile+68, D50_nCIEXYZ, 12) != 0)
+   if (memcmp(pv+68, D50_nCIEXYZ, 12) != 0)
       (void)png_icc_profile_error(png_ptr, name, 0/*no tag value*/,
           "PCS illuminant is not D50");
 
    /* The PNG spec requires this:
     * "If the iCCP chunk is present, the image samples conform to the colour
-    * space represented by the embedded ICC profile as defined by the
-    * International Color Consortium [ICC]. The colour space of the ICC profile
+    * space represented by the embedded ICC pv as defined by the
+    * International Color Consortium [ICC]. The colour space of the ICC pv
     * shall be an RGB colour space for colour images (PNG colour types 2, 3, and
     * 6), or a greyscale colour space for greyscale images (PNG colour types 0
     * and 4)."
     *
-    * This checking code ensures the embedded profile (on either read or write)
+    * This checking code ensures the embedded pv (on either read or write)
     * conforms to the specification requirements.  Notice that an ICC 'gray'
-    * color-space profile contains the information to transform the monochrome
-    * data to XYZ or L*a*b (according to which PCS the profile uses) and this
+    * color-space pv contains the information to transform the monochrome
+    * data to XYZ or L*a*b (according to which PCS the pv uses) and this
     * should be used in preference to the standard libpng K channel replication
     * into R, G and B channels.
     *
-    * Previously it was suggested that an RGB profile on grayscale data could be
-    * handled.  However it is clear that using an RGB profile in this context
+    * Previously it was suggested that an RGB pv on grayscale data could be
+    * handled.  However it is clear that using an RGB pv in this context
     * must be an error - there is no specification of what it means.  Thus it is
-    * almost certainly more correct to ignore the profile.
+    * almost certainly more correct to ignore the pv.
     */
-   temp = png_get_uint_32(profile+16); /* data colour space field */
+   temp = png_get_uint_32(pv+16); /* data colour space field */
    switch (temp)
    {
       case 0x52474220: /* 'RGB ' */
@@ -1685,19 +1802,19 @@ png_icc_check_header(const png_struct *png_ptr, const char *name,
 
       default:
          return png_icc_profile_error(png_ptr, name, temp,
-             "invalid ICC profile color space");
+             "invalid ICC pv color space");
    }
 
-   /* It is up to the application to check that the profile class matches the
+   /* It is up to the application to check that the pv class matches the
     * application requirements; the spec provides no guidance, but it's pretty
-    * weird if the profile is not scanner ('scnr'), monitor ('mntr'), printer
+    * weird if the pv is not scanner ('scnr'), monitor ('mntr'), printer
     * ('prtr') or 'spac' (for generic color spaces).  Issue a warning in these
     * cases.  Issue an error for device link or abstract profiles - these don't
     * contain the records necessary to transform the color-space to anything
-    * other than the target device (and not even that for an abstract profile).
+    * other than the target device (and not even that for an abstract pv).
     * Profiles of these classes may not be embedded in images.
     */
-   temp = png_get_uint_32(profile+12); /* profile/device class */
+   temp = png_get_uint_32(pv+12); /* pv/device class */
    switch (temp)
    {
       case 0x73636e72: /* 'scnr' */
@@ -1710,42 +1827,42 @@ png_icc_check_header(const png_struct *png_ptr, const char *name,
       case 0x61627374: /* 'abst' */
          /* May not be embedded in an image */
          return png_icc_profile_error(png_ptr, name, temp,
-             "invalid embedded Abstract ICC profile");
+             "invalid embedded Abstract ICC pv");
 
       case 0x6c696e6b: /* 'link' */
          /* DeviceLink profiles cannot be interpreted in a non-device specific
-          * fashion, if an app uses the AToB0Tag in the profile the results are
+          * fashion, if an app uses the AToB0Tag in the pv the results are
           * undefined unless the result is sent to the intended device,
-          * therefore a DeviceLink profile should not be found embedded in a
+          * therefore a DeviceLink pv should not be found embedded in a
           * PNG.
           */
          return png_icc_profile_error(png_ptr, name, temp,
-             "unexpected DeviceLink ICC profile class");
+             "unexpected DeviceLink ICC pv class");
 
       case 0x6e6d636c: /* 'nmcl' */
-         /* A NamedColor profile is also device specific, however it doesn't
+         /* A NamedColor pv is also device specific, however it doesn't
           * contain an AToB0 tag that is open to misinterpretation.  Almost
           * certainly it will fail the tests below.
           */
          (void)png_icc_profile_error(png_ptr, name, temp,
-             "unexpected NamedColor ICC profile class");
+             "unexpected NamedColor ICC pv class");
          break;
 
       default:
-         /* To allow for future enhancements to the profile accept unrecognized
-          * profile classes with a warning, these then hit the test below on the
+         /* To allow for future enhancements to the pv accept unrecognized
+          * pv classes with a warning, these then hit the test below on the
           * tag content to ensure they are backward compatible with one of the
           * understood profiles.
           */
          (void)png_icc_profile_error(png_ptr, name, temp,
-             "unrecognized ICC profile class");
+             "unrecognized ICC pv class");
          break;
    }
 
-   /* For any profile other than a device link one the PCS must be encoded
+   /* For any pv other than a device link one the PCS must be encoded
     * either in XYZ or Lab.
     */
-   temp = png_get_uint_32(profile+20);
+   temp = png_get_uint_32(pv+20);
    switch (temp)
    {
       case 0x58595a20: /* 'XYZ ' */
@@ -1765,9 +1882,15 @@ png_icc_check_tag_table(const png_struct *png_ptr, const char *name,
    png_uint_32 profile_length,
    const png_byte *profile /* header plus whole tag table */)
 {
-   png_uint_32 tag_count = png_get_uint_32(profile+128);
+#ifdef __SAFE_C__
+   const png_byte * __bidi_indexable pv;
+   PNG_UNSAFE_BEGIN pv = __unsafe_forge_bidi_indexable(const png_byte *, profile, profile_length); PNG_UNSAFE_END; /* profile has profile_length bytes (checked by caller) */
+#else
+   const png_byte *pv = profile;
+#endif
+   png_uint_32 tag_count = png_get_uint_32(pv+128);
    png_uint_32 itag;
-   const png_byte *tag = profile+132; /* The first tag */
+   const png_byte *tag = pv+132; /* The first tag */
 
    /* First scan all the tags in the table and add bits to the icc_info value
     * (temporarily in 'tags').
@@ -1786,11 +1909,11 @@ png_icc_check_tag_table(const png_struct *png_ptr, const char *name,
        */
 
       /* This is a hard error; potentially it can cause read outside the
-       * profile.
+       * pv.
        */
       if (tag_start > profile_length || tag_length > profile_length - tag_start)
          return png_icc_profile_error(png_ptr, name, tag_id,
-             "ICC profile tag outside profile");
+             "ICC pv tag outside pv");
 
       if ((tag_start & 3) != 0)
       {
@@ -1799,7 +1922,7 @@ png_icc_check_tag_table(const png_struct *png_ptr, const char *name,
           * alignment.
           */
          (void)png_icc_profile_error(png_ptr, name, tag_id,
-             "ICC profile tag start not a multiple of 4");
+             "ICC pv tag start not a multiple of 4");
       }
    }
 
@@ -2102,12 +2225,18 @@ png_check_fp_number(const char *string, size_t size, int *statep,
 {
    int state = *statep;
    size_t i = *whereami;
+#ifdef __SAFE_C__
+   const char * __bidi_indexable sv;
+   PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(const char *, string, size); PNG_UNSAFE_END; /* string has 'size' bytes (caller contract) */
+#else
+   const char *sv = string;
+#endif
 
    while (i < size)
    {
       int type;
       /* First find the type of the next character */
-      switch (string[i])
+      switch (sv[i])
       {
       case 43:  type = PNG_FP_SAW_SIGN;                   break;
       case 45:  type = PNG_FP_SAW_SIGN + PNG_FP_NEGATIVE; break;
@@ -2229,8 +2358,14 @@ png_check_fp_string(const char *string, size_t size)
    int state = 0;
    size_t char_index = 0;
 
+#ifdef __SAFE_C__
+   const char * __bidi_indexable sv;
+   PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(const char *, string, size + 1); PNG_UNSAFE_END; /* string is NUL-terminated at or before size (caller contract) */
+#else
+   const char *sv = string;
+#endif
    if (png_check_fp_number(string, size, &state, &char_index) != 0 &&
-      (char_index == size || string[char_index] == 0))
+      (char_index == size || sv[char_index] == 0))
       return state /* must be non-zero - see above */;
 
    return 0; /* i.e. fail */
@@ -2283,10 +2418,16 @@ void /* PRIVATE */
 png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
     double fp, unsigned int precision)
 {
+#ifdef __SAFE_C__
+   char * __bidi_indexable av;
+   PNG_UNSAFE_BEGIN av = __unsafe_forge_bidi_indexable(char *, ascii, size); PNG_UNSAFE_END; /* ascii is a caller buffer of 'size' bytes */
+#else
+   char *av = ascii;
+#endif
    /* We use standard functions from math.h, but not printf because
     * that would require stdio.  The caller must supply a buffer of
     * sufficient size or we will png_error.  The tests on size and
-    * the space in ascii[] consumed are indicated below.
+    * the space in av[] consumed are indicated below.
     */
    if (precision < 1)
       precision = DBL_DIG;
@@ -2301,7 +2442,7 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
       if (fp < 0)
       {
          fp = -fp;
-         *ascii++ = 45; /* '-'  PLUS 1 TOTAL 1 */
+         *av++ = 45; /* '-'  PLUS 1 TOTAL 1 */
          --size;
       }
 
@@ -2409,14 +2550,14 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
                      {
                         while (cdigits > 0 && d > 9)
                         {
-                           int ch = *--ascii;
+                           int ch = *--av;
 
                            if (exp_b10 != (-1))
                               ++exp_b10;
 
                            else if (ch == 46)
                            {
-                              ch = *--ascii; ++size;
+                              ch = *--av; ++size;
                               /* Advance exp_b10 to '1', so that the
                                * decimal point happens after the
                                * previous digit.
@@ -2440,7 +2581,7 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
                                * we lose the decimal point here it must
                                * be reentered below.
                                */
-                              int ch = *--ascii;
+                              int ch = *--av;
 
                               if (ch == 46)
                               {
@@ -2483,24 +2624,24 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
                      {
                         if (exp_b10 == 0)
                         {
-                           *ascii++ = 46; --size;
+                           *av++ = 46; --size;
                         }
                         /* PLUS 1: TOTAL 4 */
                         --exp_b10;
                      }
-                     *ascii++ = 48; --czero;
+                     *av++ = 48; --czero;
                   }
 
                   if (exp_b10 != (-1))
                   {
                      if (exp_b10 == 0)
                      {
-                        *ascii++ = 46; --size; /* counted above */
+                        *av++ = 46; --size; /* counted above */
                      }
 
                      --exp_b10;
                   }
-                  *ascii++ = (char)(48 + (int)d); ++cdigits;
+                  *av++ = (char)(48 + (int)d); ++cdigits;
                }
             }
             while (cdigits+czero < precision+clead && fp > DBL_MIN);
@@ -2523,9 +2664,9 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
                 * zeros were *not* output, so this doesn't increase
                 * the output count.
                 */
-               while (exp_b10-- > 0) *ascii++ = 48;
+               while (exp_b10-- > 0) *av++ = 48;
 
-               *ascii = 0;
+               *av = 0;
 
                /* Total buffer requirement (including the '\0') is
                 * 5+precision - see check at the start.
@@ -2541,7 +2682,7 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
              */
             size -= cdigits;
 
-            *ascii++ = 69; --size;    /* 'E': PLUS 1 TOTAL 2+precision */
+            *av++ = 69; --size;    /* 'E': PLUS 1 TOTAL 2+precision */
 
             /* The following use of an unsigned temporary avoids ambiguities in
              * the signed arithmetic on exp_b10 and permits GCC at least to do
@@ -2552,7 +2693,7 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
 
                if (exp_b10 < 0)
                {
-                  *ascii++ = 45; --size; /* '-': PLUS 1 TOTAL 3+precision */
+                  *av++ = 45; --size; /* '-': PLUS 1 TOTAL 3+precision */
                   uexp_b10 = 0U-exp_b10;
                }
 
@@ -2573,9 +2714,9 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
              */
             if (size > cdigits)
             {
-               while (cdigits > 0) *ascii++ = exponent[--cdigits];
+               while (cdigits > 0) *av++ = exponent[--cdigits];
 
-               *ascii = 0;
+               *av = 0;
 
                return;
             }
@@ -2583,16 +2724,16 @@ png_ascii_from_fp(const png_struct *png_ptr, char *ascii, size_t size,
       }
       else if (!(fp >= DBL_MIN))
       {
-         *ascii++ = 48; /* '0' */
-         *ascii = 0;
+         *av++ = 48; /* '0' */
+         *av = 0;
          return;
       }
       else
       {
-         *ascii++ = 105; /* 'i' */
-         *ascii++ = 110; /* 'n' */
-         *ascii++ = 102; /* 'f' */
-         *ascii = 0;
+         *av++ = 105; /* 'i' */
+         *av++ = 110; /* 'n' */
+         *av++ = 102; /* 'f' */
+         *av = 0;
          return;
       }
    }
@@ -2609,6 +2750,12 @@ void /* PRIVATE */
 png_ascii_from_fixed(const png_struct *png_ptr, char *ascii,
     size_t size, png_fixed_point fp)
 {
+#ifdef __SAFE_C__
+   char * __bidi_indexable av;
+   PNG_UNSAFE_BEGIN av = __unsafe_forge_bidi_indexable(char *, ascii, size); PNG_UNSAFE_END; /* ascii is a caller buffer of 'size' bytes */
+#else
+   char *av = ascii;
+#endif
    /* Require space for 10 decimal digits, a decimal point, a minus sign and a
     * trailing \0, 13 characters:
     */
@@ -2619,7 +2766,7 @@ png_ascii_from_fixed(const png_struct *png_ptr, char *ascii,
       /* Avoid overflow here on the minimum integer. */
       if (fp < 0)
       {
-         *ascii++ = 45; num = (png_uint_32)(-fp);
+         *av++ = 45; num = (png_uint_32)(-fp);
       }
       else
          num = (png_uint_32)fp;
@@ -2645,7 +2792,7 @@ png_ascii_from_fixed(const png_struct *png_ptr, char *ascii,
 
          if (ndigits > 0)
          {
-            while (ndigits > 5) *ascii++ = digits[--ndigits];
+            while (ndigits > 5) *av++ = digits[--ndigits];
             /* The remaining digits are fractional digits, ndigits is '5' or
              * smaller at this point.  It is certainly not zero.  Check for a
              * non-zero fractional digit:
@@ -2653,24 +2800,24 @@ png_ascii_from_fixed(const png_struct *png_ptr, char *ascii,
             if (first <= 5)
             {
                unsigned int i;
-               *ascii++ = 46; /* decimal point */
+               *av++ = 46; /* decimal point */
                /* ndigits may be <5 for small numbers, output leading zeros
                 * then ndigits digits to first:
                 */
                i = 5;
                while (ndigits < i)
                {
-                  *ascii++ = 48; --i;
+                  *av++ = 48; --i;
                }
-               while (ndigits >= first) *ascii++ = digits[--ndigits];
+               while (ndigits >= first) *av++ = digits[--ndigits];
                /* Don't output the trailing zeros! */
             }
          }
          else
-            *ascii++ = 48;
+            *av++ = 48;
 
          /* And null terminate the string: */
-         *ascii = 0;
+         *av = 0;
          return;
       }
    }
@@ -3375,13 +3522,27 @@ png_build_16bit_table(png_struct *png_ptr, png_uint_16 ***ptable,
    unsigned int max_by_2 = 1U << (15U - shift);
    unsigned int i;
 
-   png_uint_16 **table = *ptable =
-       (png_uint_16 **)png_calloc(png_ptr, num * (sizeof (png_uint_16 *)));
+   png_uint_16 **table;
+   PNG_UNSAFE_BEGIN *ptable = (png_uint_16 **)png_calloc(png_ptr, num * (sizeof (png_uint_16 *))); PNG_UNSAFE_END; /* fresh allocation of num sub-table pointers */
+   table = *ptable;
+#ifdef __SAFE_C__
+   png_uint_16 ** __bidi_indexable tv;
+   PNG_UNSAFE_BEGIN tv = __unsafe_forge_bidi_indexable(png_uint_16 **,  table, ((size_t)(((size_t)(num))) * sizeof(*((png_uint_16 **)0)))); PNG_UNSAFE_END; /* table has num sub-tables */
+#else
+   png_uint_16 **tv = table;
+#endif
 
    for (i = 0; i < num; i++)
    {
-      png_uint_16 *sub_table = table[i] =
-          (png_uint_16 *)png_malloc(png_ptr, 256 * (sizeof (png_uint_16)));
+      png_uint_16 *sub_table;
+      PNG_UNSAFE_BEGIN tv[i] = (png_uint_16 *)png_malloc(png_ptr, 256 * (sizeof (png_uint_16))); PNG_UNSAFE_END; /* fresh allocation of 256 entries */
+      sub_table = tv[i];
+#ifdef __SAFE_C__
+      png_uint_16 * __bidi_indexable sv;
+      PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(png_uint_16 *,  sub_table, ((size_t)(((size_t)(256))) * sizeof(*((png_uint_16 *)0)))); PNG_UNSAFE_END; /* sub_table has 256 entries */
+#else
+      png_uint_16 *sv = sub_table;
+#endif
 
       /* The 'threshold' test is repeated here because it can arise for one of
        * the 16-bit tables even if the others don't hit it.
@@ -3406,12 +3567,12 @@ png_build_16bit_table(png_struct *png_ptr, png_uint_16 ***ptable,
                 * required here.
                 */
                double d = floor(65535.*pow(ig*fmax, gamma_val*.00001)+.5);
-               sub_table[j] = (png_uint_16)d;
+               sv[j] = (png_uint_16)d;
 #           else
                if (shift != 0)
                   ig = (ig * 65535U + max_by_2)/max;
 
-               sub_table[j] = png_gamma_16bit_correct(ig, gamma_val);
+               sv[j] = png_gamma_16bit_correct(ig, gamma_val);
 #           endif
          }
       }
@@ -3427,7 +3588,7 @@ png_build_16bit_table(png_struct *png_ptr, png_uint_16 ***ptable,
             if (shift != 0)
                ig = (ig * 65535U + max_by_2)/max;
 
-            sub_table[j] = (png_uint_16)ig;
+            sv[j] = (png_uint_16)ig;
          }
       }
    }
@@ -3445,16 +3606,23 @@ png_build_16to8_table(png_struct *png_ptr, png_uint_16 ***ptable,
    unsigned int i;
    png_uint_32 last;
 
-   png_uint_16 **table = *ptable =
-       (png_uint_16 **)png_calloc(png_ptr, num * (sizeof (png_uint_16 *)));
+   png_uint_16 **table;
+   PNG_UNSAFE_BEGIN *ptable = (png_uint_16 **)png_calloc(png_ptr, num * (sizeof (png_uint_16 *))); PNG_UNSAFE_END; /* fresh allocation of num sub-table pointers */
+   table = *ptable;
+#ifdef __SAFE_C__
+   png_uint_16 ** __bidi_indexable tv;
+   PNG_UNSAFE_BEGIN tv = __unsafe_forge_bidi_indexable(png_uint_16 **,  table, ((size_t)(((size_t)(num))) * sizeof(*((png_uint_16 **)0)))); PNG_UNSAFE_END; /* table has num sub-tables */
+#else
+   png_uint_16 **tv = table;
+#endif
 
    /* 'num' is the number of tables and also the number of low bits of low
     * bits of the input 16-bit value used to select a table.  Each table is
     * itself indexed by the high 8 bits of the value.
     */
    for (i = 0; i < num; i++)
-      table[i] = (png_uint_16 *)png_malloc(png_ptr,
-          256 * (sizeof (png_uint_16)));
+      PNG_UNSAFE_BEGIN tv[i] = (png_uint_16 *)png_malloc(png_ptr,
+          256 * (sizeof (png_uint_16))); PNG_UNSAFE_END; /* fresh allocation of 256 entries */
 
    /* 'gamma_val' is set to the reciprocal of the value calculated above, so
     * pow(out,g) is an *input* value.  'last' is the last input value set.
@@ -3486,7 +3654,13 @@ png_build_16to8_table(png_struct *png_ptr, png_uint_16 ***ptable,
 
       while (last < bound)
       {
-         table[last & (0xffU >> shift)][last >> (8U - shift)] = out;
+#ifdef __SAFE_C__
+         png_uint_16 * __bidi_indexable sv;
+         PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(png_uint_16 *,  tv[last & (0xffU >> shift)], ((size_t)(((size_t)(256))) * sizeof(*((png_uint_16 *)0)))); PNG_UNSAFE_END; /* sub-table has 256 entries */
+         sv[last >> (8U - shift)] = out;
+#else
+         tv[last & (0xffU >> shift)][last >> (8U - shift)] = out;
+#endif
          last++;
       }
    }
@@ -3494,7 +3668,13 @@ png_build_16to8_table(png_struct *png_ptr, png_uint_16 ***ptable,
    /* And fill in the final entries. */
    while (last < (num << 8))
    {
-      table[last & (0xff >> shift)][last >> (8U - shift)] = 65535U;
+#ifdef __SAFE_C__
+      png_uint_16 * __bidi_indexable sv;
+      PNG_UNSAFE_BEGIN sv = __unsafe_forge_bidi_indexable(png_uint_16 *,  tv[last & (0xff >> shift)], ((size_t)(((size_t)(256))) * sizeof(*((png_uint_16 *)0)))); PNG_UNSAFE_END; /* sub-table has 256 entries */
+      sv[last >> (8U - shift)] = 65535U;
+#else
+      tv[last & (0xff >> shift)][last >> (8U - shift)] = 65535U;
+#endif
       last++;
    }
 }
@@ -3509,15 +3689,23 @@ png_build_8bit_table(png_struct *png_ptr, png_byte **ptable,
     png_fixed_point gamma_val)
 {
    unsigned int i;
-   png_byte *table = *ptable = (png_byte *)png_malloc(png_ptr, 256);
+   png_byte *table;
+   PNG_UNSAFE_BEGIN *ptable = (png_byte *)png_malloc(png_ptr, 256); PNG_UNSAFE_END; /* fresh allocation of 256 entries */
+   table = *ptable;
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable tv;
+   PNG_UNSAFE_BEGIN tv = __unsafe_forge_bidi_indexable(png_byte *, table, 256); PNG_UNSAFE_END; /* table has 256 entries */
+#else
+   png_byte *tv = table;
+#endif
 
    if (png_gamma_significant(gamma_val) != 0)
       for (i=0; i<256; i++)
-         table[i] = png_gamma_8bit_correct(i, gamma_val);
+         tv[i] = png_gamma_8bit_correct(i, gamma_val);
 
    else
       for (i=0; i<256; ++i)
-         table[i] = (png_byte)(i & 0xff);
+         tv[i] = (png_byte)(i & 0xff);
 }
 
 /* Used from png_read_destroy and below to release the memory used by the gamma
@@ -3534,11 +3722,17 @@ png_destroy_gamma_table(png_struct *png_ptr)
    {
       int i;
       int istop = (1 << (8 - png_ptr->gamma_shift));
+#ifdef __SAFE_C__
+      png_uint_16 ** __bidi_indexable gv;
+      PNG_UNSAFE_BEGIN gv = __unsafe_forge_bidi_indexable(png_uint_16 **,  png_ptr->gamma_16_table, ((size_t)(((size_t)(istop))) * sizeof(*((png_uint_16 **)0)))); PNG_UNSAFE_END; /* gamma_16_table has istop sub-tables */
+#else
+      png_uint_16 **gv = png_ptr->gamma_16_table;
+#endif
       for (i = 0; i < istop; i++)
       {
-         png_free(png_ptr, png_ptr->gamma_16_table[i]);
+         png_free(png_ptr, gv[i]);
       }
-   png_free(png_ptr, png_ptr->gamma_16_table);
+   PNG_UNSAFE_BEGIN png_free(png_ptr, png_ptr->gamma_16_table); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
    png_ptr->gamma_16_table = NULL;
    }
 #endif /* 16BIT */
@@ -3556,22 +3750,34 @@ png_destroy_gamma_table(png_struct *png_ptr)
    {
       int i;
       int istop = (1 << (8 - png_ptr->gamma_shift));
+#ifdef __SAFE_C__
+      png_uint_16 ** __bidi_indexable gv;
+      PNG_UNSAFE_BEGIN gv = __unsafe_forge_bidi_indexable(png_uint_16 **,  png_ptr->gamma_16_from_1, ((size_t)(((size_t)(istop))) * sizeof(*((png_uint_16 **)0)))); PNG_UNSAFE_END; /* gamma_16_from_1 has istop sub-tables */
+#else
+      png_uint_16 **gv = png_ptr->gamma_16_from_1;
+#endif
       for (i = 0; i < istop; i++)
       {
-         png_free(png_ptr, png_ptr->gamma_16_from_1[i]);
+         png_free(png_ptr, gv[i]);
       }
-   png_free(png_ptr, png_ptr->gamma_16_from_1);
+   PNG_UNSAFE_BEGIN png_free(png_ptr, png_ptr->gamma_16_from_1); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
    png_ptr->gamma_16_from_1 = NULL;
    }
    if (png_ptr->gamma_16_to_1 != NULL)
    {
       int i;
       int istop = (1 << (8 - png_ptr->gamma_shift));
+#ifdef __SAFE_C__
+      png_uint_16 ** __bidi_indexable gv;
+      PNG_UNSAFE_BEGIN gv = __unsafe_forge_bidi_indexable(png_uint_16 **,  png_ptr->gamma_16_to_1, ((size_t)(((size_t)(istop))) * sizeof(*((png_uint_16 **)0)))); PNG_UNSAFE_END; /* gamma_16_to_1 has istop sub-tables */
+#else
+      png_uint_16 **gv = png_ptr->gamma_16_to_1;
+#endif
       for (i = 0; i < istop; i++)
       {
-         png_free(png_ptr, png_ptr->gamma_16_to_1[i]);
+         png_free(png_ptr, gv[i]);
       }
-   png_free(png_ptr, png_ptr->gamma_16_to_1);
+   PNG_UNSAFE_BEGIN png_free(png_ptr, png_ptr->gamma_16_to_1); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
    png_ptr->gamma_16_to_1 = NULL;
    }
 #endif /* 16BIT */
@@ -3938,21 +4144,22 @@ const png_byte png_sRGB_delta[512] =
 static int
 png_image_free_function(void *argument)
 {
-   png_image *image = png_voidcast(png_image *, argument);
-   png_control *cp = image->opaque;
+   png_image * PNG_SINGLE image = png_voidcast(png_image *, argument);
+   png_control * PNG_NULLABLE cp = image->opaque;
    png_control c;
 
    /* Double check that we have a png_ptr - it should be impossible to get here
     * without one.
     */
-   if (cp->png_ptr == NULL)
+   if (cp == NULL || cp->png_ptr == NULL)
       return 0;
 
    /* First free any data held in the control structure. */
 #  ifdef PNG_STDIO_SUPPORTED
       if (cp->owned_file != 0)
       {
-         FILE *fp = png_voidcast(FILE *, cp->png_ptr->io_ptr);
+         FILE * PNG_SINGLE fp;
+         PNG_UNSAFE_BEGIN fp = png_voidcast(FILE *, cp->png_ptr->io_ptr); PNG_UNSAFE_END; /* io_ptr holds the FILE* set by png_init_io */
          cp->owned_file = 0;
 
          /* Ignore errors here. */
@@ -3970,8 +4177,8 @@ png_image_free_function(void *argument)
     * problems anyway.
     */
    c = *cp;
-   image->opaque = &c;
-   png_free(c.png_ptr, cp);
+   PNG_UNSAFE_BEGIN image->opaque = &c; PNG_UNSAFE_END; /* c is a local copy of the control struct, valid for the rest of this function */
+   PNG_UNSAFE_BEGIN png_free(c.png_ptr, cp); PNG_UNSAFE_END; /* opaque void* free; arg is a live libpng allocation, freed exactly once */
 
    /* Then the structures, calling the correct API. */
    if (c.for_write != 0)
@@ -3985,7 +4192,7 @@ png_image_free_function(void *argument)
    else
    {
 #     ifdef PNG_SIMPLIFIED_READ_SUPPORTED
-         png_destroy_read_struct(&c.png_ptr, &c.info_ptr, NULL);
+         PNG_UNSAFE_BEGIN png_destroy_read_struct(&c.png_ptr, &c.info_ptr, NULL); PNG_UNSAFE_END; /* end_info_ptr_ptr is legitimately NULL here */
 #     else
          png_error(c.png_ptr, "simplified read not supported");
 #     endif
@@ -4005,19 +4212,71 @@ png_image_free(png_image *image)
    if (image != NULL && image->opaque != NULL &&
       image->opaque->error_buf == NULL)
    {
-      png_image_free_function(image);
+      PNG_UNSAFE_BEGIN png_image_free_function(image); PNG_UNSAFE_END; /* png_image_free_function takes void* via its argument cast */
       image->opaque = NULL;
    }
 }
 
 int /* PRIVATE */
-png_image_error(png_image *image, const char *error_message)
+png_image_error(png_image *image, const char *error_message PNG_NOESCAPE)
 {
    /* Utility to log an error. */
    png_safecat(image->message, (sizeof image->message), 0, error_message);
    image->warning_or_error |= PNG_IMAGE_ERROR;
    png_image_free(image);
    return 0;
+}
+
+int /* PRIVATE */
+png_image_error_errno(png_image *image, const char *message PNG_NOESCAPE,
+    unsigned long err)
+{
+   /* Like png_image_error(), but appends the errno number to the message.
+    * safecc rejects strerror() (its shared static buffer is a data race
+    * between threads) and libpng restricts itself to the C89/POSIX APIs
+    * (pngpriv.h defines _POSIX_SOURCE, which on macOS hides the C99
+    * snprintf declaration), so the digits are formatted by hand.  The text
+    * is copied into image->message by png_image_error, so a local buffer
+    * is safe here.
+    */
+   char msg[128];
+   size_t len = 0;
+   char digits[12];
+   size_t ndig = 0;
+
+   {
+      /* Walk the NUL-terminated message with a pointer: indexing a
+       * __terminated_by pointer is refused (use the pointer walk). */
+      const char *p = message;
+      while (*p != '\0' && len < (sizeof msg) - 24)
+      {
+         msg[len] = *p;
+         ++len;
+         ++p;
+      }
+   }
+
+   msg[len++] = ' ';
+   msg[len++] = '(';
+   msg[len++] = 'e';
+   msg[len++] = 'r';
+   msg[len++] = 'r';
+   msg[len++] = '=';
+
+   if (err == 0)
+      digits[ndig++] = '0';
+   while (err != 0 && ndig < (sizeof digits))
+   {
+      digits[ndig++] = (char)/*SAFE*/('0' + (err % 10));
+      err /= 10;
+   }
+   while (ndig > 0)
+      msg[len++] = digits[--ndig];
+
+   msg[len++] = ')';
+   msg[len] = '\0';
+
+   return png_image_error(image, msg);
 }
 
 #endif /* SIMPLIFIED READ/WRITE */

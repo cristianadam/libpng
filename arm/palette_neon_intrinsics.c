@@ -10,9 +10,12 @@
  */
 
 /* Build an RGBA8 palette from the separate RGB and alpha palettes. */
-static void
-png_riffle_palette_neon(png_byte *riffled_palette, const png_color *palette,
-    const png_byte *trans_alpha, int num_trans)
+/* The palette has 256 entries and the row cursors are bounded by row_width;
+ * the checked adapter in arm_init.c validates the nullable state pointers. */
+PNG_SIMD_UNSAFE static void
+png_riffle_palette_neon(png_byte * PNG_UNSAFE_INDEXABLE riffled_palette,
+    const png_color * PNG_UNSAFE_INDEXABLE palette,
+    const png_byte * PNG_UNSAFE_INDEXABLE trans_alpha, int num_trans)
 {
    int i;
 
@@ -44,9 +47,11 @@ png_riffle_palette_neon(png_byte *riffled_palette, const png_color *palette,
 }
 
 /* Expands a palettized row into RGBA8. */
-static png_uint_32
-png_target_do_expand_palette_rgba8_neon(const png_uint_32 *riffled_palette,
-    png_uint_32 row_width, const png_byte **ssp, png_byte **ddp)
+PNG_SIMD_UNSAFE static png_uint_32
+png_target_do_expand_palette_rgba8_neon(
+    const png_uint_32 * PNG_UNSAFE_INDEXABLE riffled_palette,
+    png_uint_32 row_width, const png_byte * PNG_UNSAFE_INDEXABLE *ssp,
+    png_byte * PNG_UNSAFE_INDEXABLE *ddp)
 {
    const png_uint_32 pixels_per_chunk = 4;
    png_uint_32 i;
@@ -65,8 +70,8 @@ png_target_do_expand_palette_rgba8_neon(const png_uint_32 *riffled_palette,
    for (i = 0; i + pixels_per_chunk <= row_width; i += pixels_per_chunk)
    {
       uint32x4_t cur;
-      const png_byte *sp = *ssp - i;
-      png_byte *dp = *ddp - i * 4;
+      const png_byte * PNG_UNSAFE_INDEXABLE sp = *ssp - i;
+      png_byte * PNG_UNSAFE_INDEXABLE dp = *ddp - i * 4;
       cur = vld1q_dup_u32 (riffled_palette + *(sp - 3));
       cur = vld1q_lane_u32(riffled_palette + *(sp - 2), cur, 1);
       cur = vld1q_lane_u32(riffled_palette + *(sp - 1), cur, 2);
@@ -85,12 +90,14 @@ png_target_do_expand_palette_rgba8_neon(const png_uint_32 *riffled_palette,
 }
 
 /* Expands a palettized row into RGB8. */
-static png_uint_32
-png_target_do_expand_palette_rgb8_neon(const png_color *paletteIn,
-    png_uint_32 row_width, const png_byte **ssp, png_byte **ddp)
+PNG_SIMD_UNSAFE static png_uint_32
+png_target_do_expand_palette_rgb8_neon(
+    const png_color * PNG_UNSAFE_INDEXABLE paletteIn,
+    png_uint_32 row_width, const png_byte * PNG_UNSAFE_INDEXABLE *ssp,
+    png_byte * PNG_UNSAFE_INDEXABLE *ddp)
 {
    /* TODO: This case is VERY dangerous: */
-   const png_byte *palette = (const png_byte *)paletteIn;
+   const png_byte * PNG_UNSAFE_INDEXABLE palette = (const png_byte *)paletteIn;
 
    const png_uint_32 pixels_per_chunk = 8;
    png_uint_32 i;
@@ -106,8 +113,8 @@ png_target_do_expand_palette_rgb8_neon(const png_color *paletteIn,
    for (i = 0; i + pixels_per_chunk <= row_width; i += pixels_per_chunk)
    {
       uint8x8x3_t cur;
-      const png_byte *sp = *ssp - i;
-      const png_byte *dp = *ddp - i * 3;
+      const png_byte * PNG_UNSAFE_INDEXABLE sp = *ssp - i;
+      const png_byte * PNG_UNSAFE_INDEXABLE dp = *ddp - i * 3;
       cur = vld3_dup_u8(palette + *(sp - 7) * 3);
       cur = vld3_lane_u8(palette + *(sp - 6) * 3, cur, 1);
       cur = vld3_lane_u8(palette + *(sp - 5) * 3, cur, 2);

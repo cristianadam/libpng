@@ -52,8 +52,7 @@ png_error,(const png_struct *png_ptr, const char *error_message),
     PNG_NORETURN)
 {
    if (png_ptr != NULL && png_ptr->error_fn != NULL)
-      (*(png_ptr->error_fn))(png_constcast(png_struct *,png_ptr),
-          error_message);
+      PNG_UNSAFE_BEGIN (*(png_ptr->error_fn))(png_constcast(png_struct *,png_ptr), error_message); PNG_UNSAFE_END; /* user handler takes non-const png_struct* */
 
    /* If the custom handler doesn't exist, or if it returns,
       use the default handler, which will not return. */
@@ -82,7 +81,7 @@ png_err,(const png_struct *png_ptr),
  * error checking is not required in the caller.
  */
 size_t
-png_safecat(char *buffer, size_t bufsize, size_t pos,
+png_safecat(char * __counted_by(bufsize) buffer, size_t bufsize, size_t pos,
     const char *string)
 {
    if (buffer != NULL && pos < bufsize)
@@ -108,13 +107,24 @@ png_format_number(const char *start, char *end, int format, size_t number)
    int count = 0;    /* number of digits output */
    int mincount = 1; /* minimum number required */
    int output = 0;   /* digit output (for the fixed point format) */
+#ifdef __SAFE_C__
+   /* Single body walks a forged bounded view 'cur' (start..end); the plain
+    * build walks 'end' directly.  Only the cursor setup and the return are
+    * #ifdef'd, so the formatting logic itself exists exactly once. */
+   size_t span;
+   char * __bidi_indexable cur;
+   PNG_UNSAFE_BEGIN span = (size_t)(end - start); PNG_UNSAFE_END; /* end is one-past-end by contract */
+   PNG_UNSAFE_BEGIN cur = __unsafe_forge_bidi_indexable(char *, start, span); PNG_UNSAFE_END; /* start..end span laundered above */
+#else
+   char *cur = end;
+#endif
 
-   *--end = '\0';
+   *--cur = '\0';
 
    /* This is written so that the loop always runs at least once, even with
     * number zero.
     */
-   while (end > start && (number != 0 || count < mincount))
+   while (cur > start && (number != 0 || count < mincount))
    {
       switch (format)
       {
@@ -123,7 +133,7 @@ png_format_number(const char *start, char *end, int format, size_t number)
             mincount = 5;
             if (output != 0 || number % 10 != 0)
             {
-               *--end = png_digits[number % 10];
+               *--cur = png_digits[number % 10];
                output = 1;
             }
             number /= 10;
@@ -135,7 +145,7 @@ png_format_number(const char *start, char *end, int format, size_t number)
             /* FALLTHROUGH */
 
          case PNG_NUMBER_FORMAT_u:
-            *--end = png_digits[number % 10];
+            *--cur = png_digits[number % 10];
             number /= 10;
             break;
 
@@ -145,7 +155,7 @@ png_format_number(const char *start, char *end, int format, size_t number)
             /* FALLTHROUGH */
 
          case PNG_NUMBER_FORMAT_x:
-            *--end = png_digits[number & 0xf];
+            *--cur = png_digits[number & 0xf];
             number >>= 4;
             break;
 
@@ -158,21 +168,26 @@ png_format_number(const char *start, char *end, int format, size_t number)
       ++count;
 
       /* Float a fixed number here: */
-      if ((format == PNG_NUMBER_FORMAT_fixed) && (count == 5) && (end > start))
+      if ((format == PNG_NUMBER_FORMAT_fixed) && (count == 5) && (cur > start))
       {
          /* End of the fraction, but maybe nothing was output?  In that case
           * drop the decimal point.  If the number is a true zero handle that
           * here.
           */
          if (output != 0)
-            *--end = '.';
+            *--cur = '.';
          else if (number == 0) /* and !output */
-            *--end = '0';
+            *--cur = '0';
       }
    }
 
-   return end;
+#ifdef __SAFE_C__
+   PNG_UNSAFE_BEGIN return cur; PNG_UNSAFE_END; /* cursor into caller's buffer */
+#else
+   return cur;
+#endif
 }
+
 #endif
 
 #ifdef PNG_WARNINGS_SUPPORTED
@@ -185,8 +200,9 @@ void
 png_warning(const png_struct *png_ptr, const char *warning_message)
 {
    if (png_ptr != NULL && png_ptr->warning_fn != NULL)
-      (*(png_ptr->warning_fn))(png_constcast(png_struct *,png_ptr),
-          warning_message);
+   {
+      PNG_UNSAFE_BEGIN (*(png_ptr->warning_fn))(png_constcast(png_struct *,png_ptr), warning_message); PNG_UNSAFE_END; /* user handler takes non-const png_struct* */
+   }
    else
       png_default_warning(png_ptr, warning_message);
 }
@@ -209,7 +225,7 @@ png_warning_parameter_unsigned(png_warning_parameters p, int number, int format,
     size_t value)
 {
    char buffer[PNG_NUMBER_BUFFER_SIZE] = {0};
-   png_warning_parameter(p, number, PNG_FORMAT_NUMBER(buffer, format, value));
+   PNG_UNSAFE_BEGIN png_warning_parameter(p, number, PNG_FORMAT_NUMBER(buffer, format, value)); PNG_UNSAFE_END; /* buffer is NUL-terminated by png_format_number */
 }
 
 void
@@ -225,12 +241,22 @@ png_warning_parameter_signed(png_warning_parameters p, int number, int format,
    if (value < 0)
       u = ~u + 1;
 
-   str = PNG_FORMAT_NUMBER(buffer, format, u);
+   PNG_UNSAFE_BEGIN str = PNG_FORMAT_NUMBER(buffer, format, u); PNG_UNSAFE_END; /* buffer is NUL-terminated by png_format_number */
 
    if (value < 0 && str > buffer)
+   {
+#ifdef __SAFE_C__
+      size_t off;
+      PNG_UNSAFE_BEGIN off = (size_t)(str - buffer); PNG_UNSAFE_END;
+      char * __bidi_indexable sv = (char *)png_row_view((png_byte *)buffer, off + 1);
+      sv += off;
+      *--sv = '-';
+#else
       *--str = '-';
+#endif
+   }
 
-   png_warning_parameter(p, number, str);
+   PNG_UNSAFE_BEGIN png_warning_parameter(p, number, str); PNG_UNSAFE_END; /* str is NUL-terminated */
 }
 
 void
@@ -244,20 +270,25 @@ png_formatted_warning(const png_struct *png_ptr, png_warning_parameters p,
     */
    size_t i = 0; /* Index in the msg[] buffer: */
    char msg[192];
+#ifdef __SAFE_C__
+   const char * __indexable msgp = __null_terminated_to_indexable(message);
+#else
+   const char *msgp = message;
+#endif
 
    /* Iterate through characters in message and resolve encountered
     * parameters, which consist of @ followed by parameter number. Either
     * add the resolved parameter or the raw character at msg[i]. Always check
     * that there is still space for the trailing '\0'.
     */
-   while (i<(sizeof msg)-1 && *message != '\0')
+   while (i<(sizeof msg)-1 && *msgp != '\0')
    {
       /* '@' at end of string is now just printed (previously it was skipped);
        * it is an error in the calling code to terminate the string with @.
        */
-      if (p != NULL && *message == '@' && message[1] != '\0')
+      if (p != NULL && *msgp == '@' && msgp[1] != '\0')
       {
-         const int parameter_char = *++message; /* Consume the '@' */
+         const int parameter_char = *++msgp; /* Consume the '@' */
 
          /* If the parameter digit is out of range it will just get printed. */
          if (parameter_char >= '1' && parameter_char <= '9')
@@ -276,7 +307,7 @@ png_formatted_warning(const png_struct *png_ptr, png_warning_parameters p,
                msg[i++] = *parm++;
 
             /* Consume the parameter digit too: */
-            ++message;
+            ++msgp;
             continue;
          }
 
@@ -285,10 +316,10 @@ png_formatted_warning(const png_struct *png_ptr, png_warning_parameters p,
           */
       }
 
-      /* At this point *message can't be '\0', even in the bad parameter case
+      /* At this point *msgp can't be '\0', even in the bad parameter case
        * above where there is a lone '@' at the end of the message string.
        */
-      msg[i++] = *message++;
+      msg[i++] = *msgp++;
    }
 
    /* i is always less than (sizeof msg), so: */
@@ -298,7 +329,7 @@ png_formatted_warning(const png_struct *png_ptr, png_warning_parameters p,
     * PNG_MAX_ERROR_TEXT, but that is only used for 'chunk' errors and these
     * are not (currently) formatted.
     */
-   png_warning(png_ptr, msg);
+   PNG_UNSAFE_BEGIN png_warning(png_ptr, msg); PNG_UNSAFE_END; /* local buffer, NUL-terminated above */
 }
 #endif /* WARNINGS */
 
@@ -370,11 +401,14 @@ png_app_error(const png_struct *png_ptr, const char *error_message)
  * if the character is invalid.
  */
 static void /* PRIVATE */
-png_format_buffer(const png_struct *png_ptr, char *buffer,
+png_format_buffer(const png_struct *png_ptr, char * __counted_by(PNG_MAX_ERROR_TEXT) buffer,
     const char *error_message)
 {
    png_uint_32 chunk_name = png_ptr->chunk_name;
    int iout = 0, ishift;
+#ifdef __SAFE_C__
+   const char * __indexable em = (error_message != NULL) ? __null_terminated_to_indexable(error_message) : NULL;
+#endif
 
    for (ishift = 24; ishift >= 0; ishift -= 8)
    {
@@ -404,8 +438,13 @@ png_format_buffer(const png_struct *png_ptr, char *buffer,
       buffer[iout++] = ':';
       buffer[iout++] = ' ';
 
+#ifdef __SAFE_C__
+      while (iin < PNG_MAX_ERROR_TEXT-1 && em != NULL && em[iin] != '\0')
+         buffer[iout++] = em[iin++];
+#else
       while (iin < PNG_MAX_ERROR_TEXT-1 && error_message[iin] != '\0')
          buffer[iout++] = error_message[iin++];
+#endif
 
       /* iin < PNG_MAX_ERROR_TEXT, so the following is safe: */
       buffer[iout] = '\0';
@@ -425,7 +464,7 @@ png_chunk_error,(const png_struct *png_ptr, const char *error_message),
    else
    {
       png_format_buffer(png_ptr, msg, error_message);
-      png_error(png_ptr, msg);
+      PNG_UNSAFE_BEGIN png_error(png_ptr, msg); PNG_UNSAFE_END; /* local NUL-terminated buffer */
    }
 }
 #endif /* READ && ERROR_TEXT */
@@ -441,7 +480,7 @@ png_chunk_warning(const png_struct *png_ptr, const char *warning_message)
    else
    {
       png_format_buffer(png_ptr, msg, warning_message);
-      png_warning(png_ptr, msg);
+      PNG_UNSAFE_BEGIN png_warning(png_ptr, msg); PNG_UNSAFE_END; /* local buffer, NUL-terminated above */
    }
 }
 #endif /* WARNINGS */
@@ -514,16 +553,27 @@ png_fixed_error,(const png_struct *png_ptr, const char *name),
 #  define fixed_message_ln ((sizeof fixed_message)-1)
    unsigned int  iin;
    char msg[fixed_message_ln+PNG_MAX_ERROR_TEXT];
+#ifdef __SAFE_C__
+   const char * __indexable nm = (name != NULL) ? __null_terminated_to_indexable(name) : NULL;
+#endif
    memcpy(msg, fixed_message, fixed_message_ln);
    iin = 0;
    if (name != NULL)
+#ifdef __SAFE_C__
+      while (iin < (PNG_MAX_ERROR_TEXT-1) && nm != NULL && nm[iin] != 0)
+      {
+         msg[fixed_message_ln + iin] = nm[iin];
+         ++iin;
+      }
+#else
       while (iin < (PNG_MAX_ERROR_TEXT-1) && name[iin] != 0)
       {
          msg[fixed_message_ln + iin] = name[iin];
          ++iin;
       }
+#endif
    msg[fixed_message_ln + iin] = 0;
-   png_error(png_ptr, msg);
+   PNG_UNSAFE_BEGIN png_error(png_ptr, msg); PNG_UNSAFE_END; /* local NUL-terminated buffer */
 }
 #endif
 #endif
@@ -532,7 +582,7 @@ png_fixed_error,(const png_struct *png_ptr, const char *name),
 /* This API only exists if ANSI-C style error handling is used,
  * otherwise it is necessary for png_default_error to be overridden.
  */
-jmp_buf*
+jmp_buf *_Nullable
 png_set_longjmp_fn(png_struct *png_ptr, png_longjmp_ptr longjmp_fn,
     size_t jmp_buf_size)
 {
@@ -547,7 +597,7 @@ png_set_longjmp_fn(png_struct *png_ptr, png_longjmp_ptr longjmp_fn,
     * NULL.
     */
    if (png_ptr == NULL)
-      return NULL;
+      return NULL; /* may fail (declared _Nullable) */
 
    if (png_ptr->jmp_buf_ptr == NULL)
    {
@@ -558,11 +608,11 @@ png_set_longjmp_fn(png_struct *png_ptr, png_longjmp_ptr longjmp_fn,
 
       else
       {
-         png_ptr->jmp_buf_ptr = png_voidcast(jmp_buf *,
-             png_malloc_warn(png_ptr, jmp_buf_size));
+         PNG_UNSAFE_BEGIN png_ptr->jmp_buf_ptr = png_voidcast(jmp_buf *,
+             png_malloc_warn(png_ptr, jmp_buf_size)); PNG_UNSAFE_END; /* jmp_buf allocation, size checked by caller */
 
          if (png_ptr->jmp_buf_ptr == NULL)
-            return NULL; /* new NULL return on OOM */
+            return NULL; /* may fail (declared _Nullable) */
 
          png_ptr->jmp_buf_size = jmp_buf_size;
       }
@@ -590,7 +640,7 @@ png_set_longjmp_fn(png_struct *png_ptr, png_longjmp_ptr longjmp_fn,
       if (size != jmp_buf_size)
       {
          png_warning(png_ptr, "Application jmp_buf size changed");
-         return NULL; /* caller will probably crash: no choice here */
+         return NULL; /* may fail (declared _Nullable) */
       }
    }
 
@@ -623,6 +673,7 @@ png_free_jmpbuf(png_struct *png_ptr)
             /* Make an internal, libpng, jmp_buf to return here */
             jmp_buf free_jmp_buf;
 
+            PNG_UNSAFE_BEGIN
             if (!setjmp(free_jmp_buf))
             {
                png_ptr->jmp_buf_ptr = &free_jmp_buf; /* come back here */
@@ -630,13 +681,14 @@ png_free_jmpbuf(png_struct *png_ptr)
                png_ptr->longjmp_fn = longjmp;
                png_free(png_ptr, jb); /* Return to setjmp on error */
             }
+            PNG_UNSAFE_END; /* setjmp/longjmp error recovery, by design */
          }
       }
 
       /* *Always* cancel everything out: */
       png_ptr->jmp_buf_size = 0;
       png_ptr->jmp_buf_ptr = NULL;
-      png_ptr->longjmp_fn = 0;
+      PNG_UNSAFE_BEGIN png_ptr->longjmp_fn = 0; PNG_UNSAFE_END; /* reset */
    }
 }
 #endif
@@ -729,7 +781,7 @@ void *
 png_get_error_ptr(const png_struct *png_ptr)
 {
    if (png_ptr == NULL)
-      return NULL;
+      return NULL; /* NULL on bad args (declared _Nullable) */
 
    return (void *)png_ptr->error_ptr;
 }
@@ -746,7 +798,8 @@ png_safe_error,(png_struct *png_nonconst_ptr, const char *error_message),
     PNG_NORETURN)
 {
    const png_struct *png_ptr = png_nonconst_ptr;
-   png_image *image = png_voidcast(png_image *, png_ptr->error_ptr);
+   png_image * PNG_SINGLE image;
+   PNG_UNSAFE_BEGIN image = png_voidcast(png_image *, png_ptr->error_ptr); PNG_UNSAFE_END; /* error_ptr holds a png_image* when set via png_set_error_fn */
 
    /* An error is always logged here, overwriting anything (typically a warning)
     * that is already there:
@@ -761,7 +814,7 @@ png_safe_error,(png_struct *png_nonconst_ptr, const char *error_message),
        * element of a jmp_buf, but C doesn't tell us the type of that.
        */
       if (image->opaque != NULL && image->opaque->error_buf != NULL)
-         longjmp(png_control_jmp_buf(image->opaque), 1);
+         PNG_UNSAFE_BEGIN { jmp_buf * PNG_SINGLE jb = png_control_jmp_buf(image->opaque); longjmp(*jb, 1); } PNG_UNSAFE_END; /* error recovery via setjmp, by design */
 
       /* Missing longjmp buffer, the following is to help debugging: */
       {
@@ -781,7 +834,14 @@ void /* PRIVATE */
 png_safe_warning(png_struct *png_nonconst_ptr, const char *warning_message)
 {
    const png_struct *png_ptr = png_nonconst_ptr;
-   png_image *image = png_voidcast(png_image *, png_ptr->error_ptr);
+   png_image * PNG_SINGLE image;
+   PNG_UNSAFE_BEGIN image = png_voidcast(png_image *, png_ptr->error_ptr); PNG_UNSAFE_END; /* error_ptr holds a png_image* when set via png_set_error_fn */
+
+   /* The simplified API always sets error_ptr to the png_image before calling
+    * here; a NULL means the struct was never initialized (defensive).
+    */
+   if (image == NULL)
+      return;
 
    /* A warning is only logged if there is no prior warning or error. */
    if (image->warning_or_error == 0)
@@ -795,28 +855,36 @@ png_safe_warning(png_struct *png_nonconst_ptr, const char *warning_message)
 int /* PRIVATE */
 png_safe_execute(png_image *image, int (*function)(void *), void *arg)
 {
-   void *saved_error_buf = image->opaque->error_buf;
+   png_control * PNG_NULLABLE cp = image->opaque;
+   void * PNG_SINGLE saved_error_buf;
    jmp_buf safe_jmpbuf;
 
+   /* The simplified API always allocates the control before calling here. */
+   if (cp == NULL)
+      return 0;
+   saved_error_buf = cp->error_buf;
+
    /* Safely execute function(arg), with png_error returning back here. */
+   PNG_UNSAFE_BEGIN
    if (setjmp(safe_jmpbuf) == 0)
    {
       int result;
 
-      image->opaque->error_buf = safe_jmpbuf;
+      cp->error_buf = safe_jmpbuf;
       result = function(arg);
-      image->opaque->error_buf = saved_error_buf;
+      cp->error_buf = saved_error_buf;
 
       if (result)
          return 1; /* success */
    }
+   PNG_UNSAFE_END; /* setjmp/longjmp error recovery, by design */
 
    /* The function failed either because of a caught png_error and a regular
     * return of false above or because of an uncaught png_error from the
     * function itself.  Ensure that the error_buf is always set back to the
     * value saved above:
     */
-   image->opaque->error_buf = saved_error_buf;
+   cp->error_buf = saved_error_buf;
 
    /* On the final false return, when about to return control to the caller, the
     * image is freed (png_image_free does this check but it is duplicated here

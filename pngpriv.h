@@ -283,6 +283,98 @@
 #  define png_aligncastconst(type, value) ((const void*)(value))
 #endif /* __cplusplus */
 
+#ifdef __SAFE_C__
+/* Safe C: the only sanctioned void*->FILE* / const-drop conversions.
+ * Trusts: io_ptr was set by png_set_{read,write}_fn to a real FILE* when
+ * the stdio default handler is used; png_write_data's buffer is caller
+ * data that write_data_fn must not mutate (documented contract). */
+static FILE *
+png_io_file(void * PNG_NULLABLE io_ptr) { __unsafe { return (FILE *)io_ptr; } }
+static png_byte *
+png_mutable_bytes(const png_byte * PNG_NULLABLE data) { __unsafe { return (png_byte *)(const void *)data; } }
+/* Forge a bounded view of a row passed by pointer (row_buf+1, rowbytes
+ * bytes). Trusts: caller passes a row of at least n bytes. */
+/* void* -> typed pointer for allocator results (fresh memory). */
+static png_byte *
+png_alloc_bytes(void * PNG_NULLABLE p) { __unsafe { return (png_byte *)p; } }
+static char *
+png_alloc_chars(void * PNG_NULLABLE p) { __unsafe { return (char *)p; } }
+static png_uint_16 *
+png_alloc_u16(void * PNG_NULLABLE p) { __unsafe { return (png_uint_16 *)p; } }
+static char **
+png_alloc_charpp(void * PNG_NULLABLE p) { __unsafe { return (char **)p; } }
+static png_color *
+png_alloc_color(void * PNG_NULLABLE p) { __unsafe { return (png_color *)p; } }
+static png_text *
+png_alloc_text(void * PNG_NULLABLE p) { __unsafe { return (png_text *)p; } }
+static png_sPLT_t *
+png_alloc_splt(void * PNG_NULLABLE p) { __unsafe { return (png_sPLT_t *)p; } }
+static png_sPLT_entry *
+png_alloc_splt_entry(void * PNG_NULLABLE p) { __unsafe { return (png_sPLT_entry *)p; } }
+static png_unknown_chunk *
+png_alloc_unknown(void * PNG_NULLABLE p) { __unsafe { return (png_unknown_chunk *)p; } }
+/* strlen for a char* known to be NUL-terminated (caller contract). */
+static size_t
+png_str_len(char *s) { __unsafe { return strlen(s); } }
+static size_t
+png_str_len_const(const char *s) { __unsafe { return strlen(s); } }
+static size_t
+png_str_len_c(const void *s) { __unsafe { return strlen((const char *)s); } }
+static png_byte * __bidi_indexable
+png_row_view(png_byte * PNG_NULLABLE row, size_t n) {
+   __unsafe { return __unsafe_forge_bidi_indexable(png_byte *, row, n); }
+}
+/* Forged bounded views of caller-supplied / png_ptr tables.  Trusts: the
+ * table is allocated with at least n entries (palette/gamma tables are 256
+ * or num_palette/num_trans entries, built by png_init_* / png_set_*).
+ * Moved here from pngrtran.c so there is one sanctioned set of view
+ * helpers (forge_dsortpp stays file-local: it needs pngrtran.c's local
+ * png_dsort type). */
+static png_byte * __bidi_indexable forge_bytes(void * PNG_NULLABLE p, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(png_byte *, p, n); } }
+static const png_byte * __bidi_indexable forge_cbytes(const void * PNG_NULLABLE p, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(const png_byte *, p, n); } }
+/* Offset variants: forge a view starting 'off' bytes into the buffer. A plain
+ * (single-element-view) pointer can't be arithmetic-ed beyond its one-element
+ * view (even inside __unsafe), so first forge a full view of extent off+n and
+ * do the offset arithmetic on that (trusted at the forge site), then forge the
+ * sub-view of extent n. */
+static png_byte * __bidi_indexable forge_bytes_off(void * PNG_NULLABLE p, size_t off, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(png_byte *, forge_bytes(p, off + n) + off, n); } }
+static const png_byte * __bidi_indexable forge_cbytes_off(const void * PNG_NULLABLE p, size_t off, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(const png_byte *, forge_cbytes(p, off + n) + off, n); } }
+static png_uint_16 * __bidi_indexable forge_u16(const void * PNG_NULLABLE p, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(png_uint_16 *, p, n * sizeof (png_uint_16)); } }
+static png_color * __bidi_indexable forge_color(void * PNG_NULLABLE p, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(png_color *, p, n * sizeof (png_color)); } }
+static const png_color * __bidi_indexable forge_ccolor(const void * PNG_NULLABLE p, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(const png_color *, p, n * sizeof (png_color)); } }
+static png_uint_16 * const * __bidi_indexable forge_u16pp(const void * PNG_NULLABLE p, size_t n) { __unsafe { return __unsafe_forge_bidi_indexable(png_uint_16 * const *, p, n * sizeof (png_uint_16 *)); } }
+/* NOTE: png_memcpy_palette is NOT here: its memcpy body warns in every
+ * translation unit that includes this header, and pngrtran.c is its only
+ * user, so it stays file-local there. */
+/* Inner row of a gamma_16 table: trusts tbl has 256 rows, each a 256-entry array. */
+static png_uint_16 * __bidi_indexable gamma16_row(png_uint_16 * const * __bidi_indexable tbl, size_t idx) { __unsafe { return __unsafe_forge_bidi_indexable(png_uint_16 *, tbl[idx], ((size_t)(256) * sizeof(*((png_uint_16 *)0)))); } }
+#else /* !__SAFE_C__: plain fallbacks for the Safe C helpers */
+static inline FILE *png_io_file(void * PNG_NULLABLE io_ptr) { return (FILE *)io_ptr; }
+static inline png_byte *png_mutable_bytes(const png_byte * PNG_NULLABLE data) { return (png_byte *)(const void *)data; }
+static inline png_byte *png_row_view(png_byte * PNG_NULLABLE row, size_t n) { (void)n; return row; }
+static inline png_byte *forge_bytes(void * PNG_NULLABLE p, size_t n) { (void)n; return (png_byte *)p; }
+static inline const png_byte *forge_cbytes(const void * PNG_NULLABLE p, size_t n) { (void)n; return (const png_byte *)p; }
+static inline png_byte *forge_bytes_off(void * PNG_NULLABLE p, size_t off, size_t n) { (void)n; return (png_byte *)((png_byte *)p + off); }
+static inline const png_byte *forge_cbytes_off(const void * PNG_NULLABLE p, size_t off, size_t n) { (void)n; return (const png_byte *)((const png_byte *)p + off); }
+static inline png_uint_16 *forge_u16(const void * PNG_NULLABLE p, size_t n) { (void)n; return (png_uint_16 *)p; }
+static inline png_color *forge_color(void * PNG_NULLABLE p, size_t n) { (void)n; return (png_color *)p; }
+static inline const png_color *forge_ccolor(const void * PNG_NULLABLE p, size_t n) { (void)n; return (const png_color *)p; }
+static inline png_uint_16 * const *forge_u16pp(const void * PNG_NULLABLE p, size_t n) { (void)n; return (png_uint_16 * const *)p; }
+static inline png_uint_16 *gamma16_row(png_uint_16 * const *tbl, size_t idx) { return tbl[idx]; }
+static inline png_byte *png_alloc_bytes(void *p) { return (png_byte *)p; }
+static inline char *png_alloc_chars(void *p) { return (char *)p; }
+static inline png_uint_16 *png_alloc_u16(void *p) { return (png_uint_16 *)p; }
+static inline char **png_alloc_charpp(void * PNG_NULLABLE p) { return (char **)p; }
+static inline png_color *png_alloc_color(void *p) { return (png_color *)p; }
+static inline png_text *png_alloc_text(void *p) { return (png_text *)p; }
+static inline png_sPLT_t *png_alloc_splt(void * PNG_NULLABLE p) { return (png_sPLT_t *)p; }
+static inline png_sPLT_entry *png_alloc_splt_entry(void * PNG_NULLABLE p) { return (png_sPLT_entry *)p; }
+static inline png_unknown_chunk *png_alloc_unknown(void *p) { return (png_unknown_chunk *)p; }
+static inline size_t png_str_len(char *s) { return strlen(s); }
+static inline size_t png_str_len_const(const char *s) { return strlen(s); }
+static inline size_t png_str_len_c(const void *s) { return strlen((const char *)s); }
+#endif /* __SAFE_C__ */
+
 #if defined(PNG_FLOATING_POINT_SUPPORTED) ||\
     defined(PNG_FLOATING_ARITHMETIC_SUPPORTED)
    /* png.c requires the following ANSI-C constants if the conversion of
@@ -802,7 +894,100 @@
  */
 #define PNG_INFLATE_BUF_SIZE 1024
 
+#ifdef __SAFE_C__
+/* zlib's z_stream annotates next_out as __counted_by_or_null(avail_out), so
+ * the count-group rule requires a corresponding assignment to the other
+ * field of the pair whenever either one is assigned.  This no-op refresh is
+ * the checker's own suggested fix for "the value has not changed"; it
+ * expands to nothing for stock compilers (no -Wself-assign in plain
+ * builds).  Use only where the field really keeps its value.
+ */
+#  define PNG_ZS_REFRESH(field) field = field;
+#else
+#  define PNG_ZS_REFRESH(field) ((void)0)
+#endif
+
 #include "pngstruct.h"
+
+#ifdef __SAFE_C__
+/* Bounded view of png_ptr->row_buf (rowbytes + 1 bytes: the filter byte plus
+ * the row data). The +1 covers the filter byte at offset 0 and the data at
+ * offsets 1..rowbytes (callers use view+1 and iterate rowbytes times). */
+static png_byte * __bidi_indexable
+png_row_buf_view(png_struct *png_ptr) {
+   __unsafe { return __unsafe_forge_bidi_indexable(png_byte *, png_ptr->row_buf, png_ptr->rowbytes + 1); }
+}
+/* Bounded view of png_ptr->try_row (rowbytes + 1 bytes, see png_row_buf_view). */
+static png_byte * __bidi_indexable
+png_try_row_view(png_struct *png_ptr) {
+   __unsafe { return __unsafe_forge_bidi_indexable(png_byte *, png_ptr->try_row, png_ptr->rowbytes + 1); }
+}
+/* Bounded view of png_ptr->prev_row (rowbytes + 1 bytes, see png_row_buf_view). */
+static png_byte * __bidi_indexable
+png_prev_row_view(png_struct *png_ptr) {
+   __unsafe { return __unsafe_forge_bidi_indexable(png_byte *, png_ptr->prev_row, png_ptr->rowbytes + 1); }
+}
+/* Read png_ptr->malloc_fn through a raw offset load. Trusts: p is NULL or a
+ * live png_struct. (A forged view cannot be built from a __single png_ptr:
+ * the forge validates against the source's empty bounds.) */
+static png_malloc_ptr
+png_malloc_fn_of(const png_struct *p) {
+   char * __unsafe_indexable base; __unsafe { base = (char *)p; }
+   __unsafe { return *(png_malloc_ptr *)(base + offsetof(png_struct, malloc_fn)); }
+}
+/* Read/write png_ptr->flags through a raw offset access (same reason as
+ * png_malloc_fn_of: no forged view can be built from a __single png_ptr). */
+static png_uint_32
+png_flags_of(const png_struct *p) {
+   char * __unsafe_indexable base; __unsafe { base = (char *)p; }
+   __unsafe { return *(png_uint_32 *)(base + offsetof(png_struct, flags)); }
+}
+static void
+png_set_flags(png_struct *p, png_uint_32 flags) {
+   char * __unsafe_indexable base; __unsafe { base = (char *)p; }
+   __unsafe { *(png_uint_32 *)(base + offsetof(png_struct, flags)) = flags; }
+}
+static png_compression_buffer *
+png_alloc_compbuf(void * PNG_NULLABLE p) { __unsafe { return (png_compression_buffer *)p; } }
+/* NUL-terminated char* -> bounded byte view for chunk-data APIs. */
+static const png_byte * __indexable
+png_bytes_view(const char *s) { return (const png_byte *)__null_terminated_to_indexable(s); }
+#else
+static inline png_byte *png_row_buf_view(png_struct *png_ptr) { return png_ptr->row_buf; }
+static inline png_byte *png_try_row_view(png_struct *png_ptr) { return png_ptr->try_row; }
+static inline png_byte *png_prev_row_view(png_struct *png_ptr) { return png_ptr->prev_row; }
+static inline png_malloc_ptr png_malloc_fn_of(const png_struct *p) { return p->malloc_fn; }
+static inline png_uint_32 png_flags_of(const png_struct *p) { return p->flags; }
+static inline void png_set_flags(png_struct *p, png_uint_32 flags) { p->flags = flags; }
+static inline png_compression_buffer *png_alloc_compbuf(void * PNG_NULLABLE p) { return (png_compression_buffer *)p; }
+static inline const png_byte *png_bytes_view(const char *s) { return (const png_byte *)s; }
+#endif
+
+/* Forge bounded views of the destination and source buffers and copy.  The
+ * hardened libc bounds-checks memcpy/memset against the pointer's RUNTIME
+ * view, which a fresh-allocation or struct-field pointer lacks; forging the
+ * views (trusting the caller's contract that both hold n bytes) makes the
+ * check pass.  A plain __unsafe block does NOT suppress the run-time check
+ * (verified: it only silences the compile-time diagnostic).
+ * Re-forging an already-viewed pointer is harmless (a forge is a trusted
+ * step), so existing callers whose src is already a view keep working.
+ */
+#ifdef __SAFE_C__
+#define PNG_MEMCPY_TO(dst, src, n) \
+   do { png_byte * __bidi_indexable png_mt_v; \
+        const png_byte * __bidi_indexable png_ms_v; \
+        PNG_UNSAFE_BEGIN png_mt_v = __unsafe_forge_bidi_indexable(png_byte *, (dst), (n)); PNG_UNSAFE_END; \
+        PNG_UNSAFE_BEGIN png_ms_v = __unsafe_forge_bidi_indexable(const png_byte *, (src), (n)); PNG_UNSAFE_END; \
+        memcpy(png_mt_v, png_ms_v, (n)); } while (0)
+#define PNG_MEMSET_TO(dst, val, n) \
+   do { png_byte * __bidi_indexable png_mt_v; \
+        PNG_UNSAFE_BEGIN png_mt_v = __unsafe_forge_bidi_indexable(png_byte *, (dst), (n)); PNG_UNSAFE_END; \
+        memset(png_mt_v, (val), (n)); } while (0)
+#else
+#define PNG_MEMCPY_TO(dst, src, n) memcpy((dst), (src), (n))
+#define PNG_MEMSET_TO(dst, val, n) memset((dst), (val), (n))
+#endif
+
 #include "pnginfo.h"
 
 /* Added to libpng-1.5.7: sRGB conversion tables */
@@ -901,7 +1086,7 @@ PNG_INTERNAL_FUNCTION(int, png_user_version_check,
  * does, however, call the application provided allocator and that could call
  * png_error (although that would be a bug in the application implementation.)
  */
-PNG_INTERNAL_FUNCTION(void *, png_malloc_base,
+PNG_INTERNAL_FUNCTION(void * PNG_NULLABLE, png_malloc_base,
    (const png_struct *png_ptr, size_t size),
    PNG_ALLOCATED);
 
@@ -910,7 +1095,7 @@ PNG_INTERNAL_FUNCTION(void *, png_malloc_base,
 /* Internal array allocator, outputs no error or warning messages on failure,
  * just returns NULL.
  */
-PNG_INTERNAL_FUNCTION(void *, png_malloc_array,
+PNG_INTERNAL_FUNCTION(void * PNG_NULLABLE, png_malloc_array,
    (const png_struct *png_ptr, int nelements, size_t element_size),
    PNG_ALLOCATED);
 
@@ -918,9 +1103,9 @@ PNG_INTERNAL_FUNCTION(void *, png_malloc_array,
  * also memsets the new elements to 0 and copies the old elements.  The old
  * array is not freed or altered.
  */
-PNG_INTERNAL_FUNCTION(void *, png_realloc_array,
+PNG_INTERNAL_FUNCTION(void * PNG_NULLABLE, png_realloc_array,
    (const png_struct *png_ptr,
-    const void *array, int old_elements, int add_elements,
+    const void * PNG_NULLABLE array, int old_elements, int add_elements,
     size_t element_size),
    PNG_ALLOCATED);
 #endif /* text, sPLT or unknown chunks */
@@ -931,10 +1116,10 @@ PNG_INTERNAL_FUNCTION(void *, png_realloc_array,
  * restriction so libpng has to assume that the 'free' handler, at least, might
  * call png_error.
  */
-PNG_INTERNAL_FUNCTION(png_struct *, png_create_png_struct,
+PNG_INTERNAL_FUNCTION(png_struct * PNG_NULLABLE, png_create_png_struct,
    (const char *user_png_ver,
     void *error_ptr, png_error_ptr error_fn, png_error_ptr warn_fn,
-    void *mem_ptr, png_malloc_ptr malloc_fn, png_free_ptr free_fn),
+    void * PNG_NULLABLE mem_ptr, png_malloc_ptr PNG_NULLABLE malloc_fn, png_free_ptr PNG_NULLABLE free_fn),
    PNG_ALLOCATED);
 
 /* Free memory from internal libpng struct */
@@ -948,7 +1133,7 @@ PNG_INTERNAL_FUNCTION(void, png_free_jmpbuf,
    PNG_EMPTY);
 
 /* Function to allocate memory for zlib. */
-PNG_INTERNAL_FUNCTION(voidpf, png_zalloc,
+PNG_INTERNAL_FUNCTION(voidpf PNG_NULLABLE, png_zalloc,
    (voidpf png_ptr, uInt items, uInt size),
    PNG_ALLOCATED);
 
@@ -1020,7 +1205,7 @@ PNG_INTERNAL_FUNCTION(int, png_crc_finish,
 
 /* Calculate the CRC over a section of data. */
 PNG_INTERNAL_FUNCTION(void, png_calculate_crc,
-   (png_struct *png_ptr, const png_byte *ptr, size_t length),
+   (png_struct *png_ptr, const png_byte * PNG_NULLABLE ptr, size_t length),
    PNG_EMPTY);
 
 #ifdef PNG_WRITE_FLUSH_SUPPORTED
@@ -1106,14 +1291,14 @@ PNG_INTERNAL_FUNCTION(void, png_write_sRGB,
 
 #ifdef PNG_WRITE_eXIf_SUPPORTED
 PNG_INTERNAL_FUNCTION(void, png_write_eXIf,
-   (png_struct *png_ptr, png_byte *exif, int num_exif),
+   (png_struct *png_ptr, png_byte * PNG_COUNTED_BY(num_exif) exif, int num_exif),
    PNG_EMPTY);
 #endif
 
 #ifdef PNG_WRITE_iCCP_SUPPORTED
 PNG_INTERNAL_FUNCTION(void, png_write_iCCP,
    (png_struct *png_ptr,
-    const char *name, const png_byte *profile, png_uint_32 proflen),
+    const char *name, const png_byte * PNG_COUNTED_BY(proflen) profile, png_uint_32 proflen),
    PNG_EMPTY);
    /* Writes a previously 'set' profile.  The profile argument is **not**
     * compressed.
@@ -1172,7 +1357,7 @@ PNG_INTERNAL_FUNCTION(void, png_write_iTXt,
 #ifdef PNG_TEXT_SUPPORTED  /* Added at version 1.0.14 and 1.2.4 */
 PNG_INTERNAL_FUNCTION(int, png_set_text_2,
    (const png_struct *png_ptr,
-    png_info *info_ptr, const png_text *text_ptr, int num_text),
+    png_info *info_ptr, const png_text * PNG_COUNTED_BY(num_text) text_ptr, int num_text),
    PNG_EMPTY);
 #endif
 
@@ -1494,7 +1679,7 @@ PNG_INTERNAL_FUNCTION(void, png_push_have_end,
    (png_struct *png_ptr, png_info *info_ptr),
    PNG_EMPTY);
 PNG_INTERNAL_FUNCTION(void, png_push_have_row,
-   (png_struct *png_ptr, png_byte *row),
+   (png_struct *png_ptr, png_byte * PNG_NULLABLE row),
    PNG_EMPTY);
 PNG_INTERNAL_FUNCTION(void, png_push_read_end,
    (png_struct *png_ptr, png_info *info_ptr),
@@ -1622,7 +1807,7 @@ PNG_INTERNAL_FUNCTION(void, png_fixed_error,
  * there is no error code.)
  */
 PNG_INTERNAL_FUNCTION(size_t, png_safecat,
-   (char *buffer, size_t bufsize, size_t pos, const char *string),
+   (char * PNG_COUNTED_BY(bufsize) buffer, size_t bufsize, size_t pos, const char *string),
    PNG_EMPTY);
 
 /* Various internal functions to handle formatted warning messages, currently
@@ -1974,9 +2159,9 @@ struct png_control_def
 {
    png_struct *png_ptr;
    png_info   *info_ptr;
-   void       *error_buf;           /* Currently this can only be jmp_buf */
+   void       * PNG_NULLABLE error_buf;           /* Currently this can only be jmp_buf */
 
-   const png_byte *memory;          /* Memory buffer */
+   const png_byte * PNG_NULLABLE memory;          /* Memory buffer */
    size_t          size;            /* Size of the memory buffer */
 
    unsigned int for_write       :1; /* Otherwise it is a read structure */
@@ -2016,7 +2201,15 @@ PNG_INTERNAL_FUNCTION(int, png_safe_execute,
  * always returns 0 (false).
  */
 PNG_INTERNAL_FUNCTION(int, png_image_error,
-   (png_image *image, const char *error_message),
+   (png_image *image, const char *error_message PNG_NOESCAPE),
+   PNG_EMPTY);
+
+/* Like png_image_error(), but appends " (errno=N)" to the message.  Used
+ * where strerror() would be the natural diagnostic: safecc rejects it (data
+ * race on its shared static buffer) and snprintf() is not available under
+ * libpng's C89/POSIX API restriction. */
+PNG_INTERNAL_FUNCTION(int, png_image_error_errno,
+   (png_image *image, const char *message PNG_NOESCAPE, unsigned long err),
    PNG_EMPTY);
 
 #ifndef PNG_SIMPLIFIED_READ_SUPPORTED

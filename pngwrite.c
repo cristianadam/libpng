@@ -26,12 +26,19 @@ write_unknown_chunks(png_struct *png_ptr, const png_info *info_ptr,
    if (info_ptr->unknown_chunks_num != 0)
    {
       const png_unknown_chunk *up;
+      unsigned int up_index;
 
       png_debug(5, "writing extra chunks");
 
-      for (up = info_ptr->unknown_chunks;
-           up < info_ptr->unknown_chunks + info_ptr->unknown_chunks_num;
-           ++up)
+#ifdef __SAFE_C__
+      const png_unknown_chunk * __bidi_indexable up_view;
+      PNG_UNSAFE_BEGIN up_view = __unsafe_forge_bidi_indexable(const png_unknown_chunk *,  info_ptr->unknown_chunks, ((size_t)(((size_t)(info_ptr->unknown_chunks_num))) * sizeof(*((const png_unknown_chunk *)0)))); PNG_UNSAFE_END; /* unknown_chunks array has unknown_chunks_num entries, set by png_set_unknown_chunks */
+#else
+      const png_unknown_chunk *up_view = info_ptr->unknown_chunks;
+#endif
+      for (up_index = 0; up_index < info_ptr->unknown_chunks_num; ++up_index)
+      {
+         up = &up_view[up_index];
          if ((up->location & where) != 0)
       {
          /* If per-chunk unknown chunk handling is enabled use it, otherwise
@@ -63,8 +70,11 @@ write_unknown_chunks(png_struct *png_ptr, const png_info *info_ptr,
             if (up->size == 0)
                png_warning(png_ptr, "Writing zero-length unknown chunk");
 
-            png_write_chunk(png_ptr, up->name, up->data, up->size);
+            /* up->data is nonnull for a non-zero-length chunk (zero-length
+             * was warned about above). */
+            PNG_UNSAFE_BEGIN png_write_chunk(png_ptr, up->name, up->data, up->size); PNG_UNSAFE_END;
          }
+      }
       }
    }
 }
@@ -200,8 +210,8 @@ png_write_info_before_PLTE(png_struct *png_ptr, const png_info *info_ptr)
 #  ifdef PNG_WRITE_iCCP_SUPPORTED /* Priority 3 */
          if ((info_ptr->valid & PNG_INFO_iCCP) != 0)
          {
-            png_write_iCCP(png_ptr, info_ptr->iccp_name,
-                info_ptr->iccp_profile, info_ptr->iccp_proflen);
+            PNG_UNSAFE_BEGIN png_write_iCCP(png_ptr, info_ptr->iccp_name,
+                info_ptr->iccp_profile, info_ptr->iccp_proflen); PNG_UNSAFE_END; /* iccp_name is NUL-terminated, set by png_set_iCCP */
          }
 #  endif
 
@@ -229,6 +239,13 @@ png_write_info(png_struct *png_ptr, const png_info *info_ptr)
 {
 #if defined(PNG_WRITE_TEXT_SUPPORTED) || defined(PNG_WRITE_sPLT_SUPPORTED)
    int i;
+#endif
+#ifdef PNG_WRITE_TEXT_SUPPORTED
+#  ifdef __SAFE_C__
+   png_text * __bidi_indexable text_view;
+#  else
+   png_text *text_view;
+#  endif
 #endif
 
    png_debug(1, "in png_write_info");
@@ -259,13 +276,20 @@ png_write_info(png_struct *png_ptr, const png_info *info_ptr)
          if (jend > PNG_MAX_PALETTE_LENGTH)
             jend = PNG_MAX_PALETTE_LENGTH;
 
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable ta_view;
+         PNG_UNSAFE_BEGIN ta_view = __unsafe_forge_bidi_indexable(png_byte *, info_ptr->trans_alpha, (size_t)jend); PNG_UNSAFE_END; /* trans_alpha has num_trans entries (<= jend) */
+#else
+         png_byte *ta_view = info_ptr->trans_alpha;
+#endif
          for (j = 0; j<jend; ++j)
-            info_ptr->trans_alpha[j] =
-               (png_byte)(255 - info_ptr->trans_alpha[j]);
+            ta_view[j] = (png_byte)(255 - ta_view[j]);
       }
 #endif
-      png_write_tRNS(png_ptr, info_ptr->trans_alpha, &(info_ptr->trans_color),
-          info_ptr->num_trans, info_ptr->color_type);
+      /* trans_alpha is nonnull when num_trans > 0 (the write path only gets
+       * here with a valid tRNS). */
+      PNG_UNSAFE_BEGIN png_write_tRNS(png_ptr, info_ptr->trans_alpha, &(info_ptr->trans_color),
+          info_ptr->num_trans, info_ptr->color_type); PNG_UNSAFE_END;
    }
 #endif
 #ifdef PNG_WRITE_bKGD_SUPPORTED
@@ -276,14 +300,18 @@ png_write_info(png_struct *png_ptr, const png_info *info_ptr)
 #ifdef PNG_WRITE_eXIf_SUPPORTED
    if ((info_ptr->valid & PNG_INFO_eXIf) != 0)
    {
-      png_write_eXIf(png_ptr, info_ptr->exif, info_ptr->num_exif);
+      /* exif is nonnull when PNG_INFO_eXIf is valid (num_exif > 0). */
+      /* Forge a num_exif-byte view: the hardened png_write_eXIf path checks the
+       * view (count-group parameter). Trusts: exif holds num_exif bytes (png_set_eXIf). */
+      png_write_eXIf(png_ptr, forge_bytes(info_ptr->exif, info_ptr->num_exif), info_ptr->num_exif);
       png_ptr->mode |= PNG_WROTE_eXIf;
    }
 #endif
 
 #ifdef PNG_WRITE_hIST_SUPPORTED
    if ((info_ptr->valid & PNG_INFO_hIST) != 0)
-      png_write_hIST(png_ptr, info_ptr->hist, info_ptr->num_palette);
+      /* hist is nonnull when PNG_INFO_hIST is valid (num_palette > 0). */
+      PNG_UNSAFE_BEGIN png_write_hIST(png_ptr, info_ptr->hist, info_ptr->num_palette); PNG_UNSAFE_END;
 #endif
 
 #ifdef PNG_WRITE_oFFs_SUPPORTED
@@ -294,15 +322,15 @@ png_write_info(png_struct *png_ptr, const png_info *info_ptr)
 
 #ifdef PNG_WRITE_pCAL_SUPPORTED
    if ((info_ptr->valid & PNG_INFO_pCAL) != 0)
-      png_write_pCAL(png_ptr, info_ptr->pcal_purpose, info_ptr->pcal_X0,
+      PNG_UNSAFE_BEGIN png_write_pCAL(png_ptr, info_ptr->pcal_purpose, info_ptr->pcal_X0,
           info_ptr->pcal_X1, info_ptr->pcal_type, info_ptr->pcal_nparams,
-          info_ptr->pcal_units, info_ptr->pcal_params);
+          info_ptr->pcal_units, info_ptr->pcal_params); PNG_UNSAFE_END; /* pcal_units is NUL-terminated, set by png_set_pCAL */
 #endif
 
 #ifdef PNG_WRITE_sCAL_SUPPORTED
    if ((info_ptr->valid & PNG_INFO_sCAL) != 0)
-      png_write_sCAL_s(png_ptr, (int)info_ptr->scal_unit,
-          info_ptr->scal_s_width, info_ptr->scal_s_height);
+      PNG_UNSAFE_BEGIN png_write_sCAL_s(png_ptr, (int)info_ptr->scal_unit,
+          info_ptr->scal_s_width, info_ptr->scal_s_height); PNG_UNSAFE_END; /* scal strings are NUL-terminated, set by png_set_sCAL */
 #endif /* sCAL */
 
 #ifdef PNG_WRITE_pHYs_SUPPORTED
@@ -321,60 +349,76 @@ png_write_info(png_struct *png_ptr, const png_info *info_ptr)
 
 #ifdef PNG_WRITE_sPLT_SUPPORTED
    if ((info_ptr->valid & PNG_INFO_sPLT) != 0)
+   {
+#ifdef __SAFE_C__
+      png_sPLT_t * __bidi_indexable splt_view;
+      PNG_UNSAFE_BEGIN splt_view = __unsafe_forge_bidi_indexable(png_sPLT_t *,  info_ptr->splt_palettes, ((size_t)(((size_t)((size_t)info_ptr->splt_palettes_num))) * sizeof(*((png_sPLT_t *)0)))); PNG_UNSAFE_END; /* splt_palettes array has splt_palettes_num entries */
+#else
+      png_sPLT_t *splt_view = info_ptr->splt_palettes;
+#endif
       for (i = 0; i < (int)info_ptr->splt_palettes_num; i++)
-         png_write_sPLT(png_ptr, info_ptr->splt_palettes + i);
+         png_write_sPLT(png_ptr, &splt_view[i]);
+   }
 #endif /* sPLT */
 
 #ifdef PNG_WRITE_TEXT_SUPPORTED
    /* Check to see if we need to write text chunks */
+#  ifdef __SAFE_C__
+   /* text holds max_text entries when allocated; the loop runs
+    * num_text <= max_text times. */
+   PNG_UNSAFE_BEGIN text_view = __unsafe_forge_bidi_indexable(png_text *,
+       info_ptr->text, ((size_t)((size_t)info_ptr->max_text) * sizeof(*((png_text *)0)))); PNG_UNSAFE_END;
+#  else
+   text_view = info_ptr->text;
+#  endif
    for (i = 0; i < info_ptr->num_text; i++)
    {
       png_debug2(2, "Writing header text chunk %d, type %d", i,
-          info_ptr->text[i].compression);
+          text_view[i].compression);
       /* An internationalized chunk? */
-      if (info_ptr->text[i].compression > 0)
+      if (text_view[i].compression > 0)
       {
 #ifdef PNG_WRITE_iTXt_SUPPORTED
          /* Write international chunk */
-         png_write_iTXt(png_ptr,
-             info_ptr->text[i].compression,
-             info_ptr->text[i].key,
-             info_ptr->text[i].lang,
-             info_ptr->text[i].lang_key,
-             info_ptr->text[i].text);
+         PNG_UNSAFE_BEGIN png_write_iTXt(png_ptr,
+             text_view[i].compression,
+             text_view[i].key,
+             text_view[i].lang,
+             text_view[i].lang_key,
+             text_view[i].text); PNG_UNSAFE_END; /* text key/lang/text are NUL-terminated, set by png_set_text */
          /* Mark this chunk as written */
-         if (info_ptr->text[i].compression == PNG_TEXT_COMPRESSION_NONE)
-            info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
+         if (text_view[i].compression == PNG_TEXT_COMPRESSION_NONE)
+            text_view[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
          else
-            info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
+            text_view[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
 #else
          png_warning(png_ptr, "Unable to write international text");
 #endif
       }
 
       /* If we want a compressed text chunk */
-      else if (info_ptr->text[i].compression == PNG_TEXT_COMPRESSION_zTXt)
+      else if (text_view[i].compression == PNG_TEXT_COMPRESSION_zTXt)
       {
 #ifdef PNG_WRITE_zTXt_SUPPORTED
          /* Write compressed chunk */
-         png_write_zTXt(png_ptr, info_ptr->text[i].key,
-             info_ptr->text[i].text, info_ptr->text[i].compression);
+         PNG_UNSAFE_BEGIN png_write_zTXt(png_ptr, text_view[i].key,
+             text_view[i].text, text_view[i].compression); PNG_UNSAFE_END; /* text key/text are NUL-terminated, set by png_set_text */
          /* Mark this chunk as written */
-         info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
+         text_view[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
 #else
          png_warning(png_ptr, "Unable to write compressed text");
 #endif
       }
 
-      else if (info_ptr->text[i].compression == PNG_TEXT_COMPRESSION_NONE)
+      else if (text_view[i].compression == PNG_TEXT_COMPRESSION_NONE)
       {
 #ifdef PNG_WRITE_tEXt_SUPPORTED
          /* Write uncompressed chunk */
-         png_write_tEXt(png_ptr, info_ptr->text[i].key,
-             info_ptr->text[i].text,
-             0);
+         PNG_UNSAFE_BEGIN png_write_tEXt(png_ptr, text_view[i].key,
+             text_view[i].text,
+             0); PNG_UNSAFE_END; /* text key/text are NUL-terminated, set by png_set_text */
          /* Mark this chunk as written */
-         info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
+         text_view[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
 #else
          /* Can't get here */
          png_warning(png_ptr, "Unable to write uncompressed text");
@@ -420,6 +464,11 @@ png_write_end(png_struct *png_ptr, png_info *info_ptr)
    {
 #ifdef PNG_WRITE_TEXT_SUPPORTED
       int i; /* local index variable */
+#  ifdef __SAFE_C__
+      png_text * __bidi_indexable text_view;
+#  else
+      png_text *text_view;
+#  endif
 #endif
 #ifdef PNG_WRITE_tIME_SUPPORTED
       /* Check to see if user has supplied a time chunk */
@@ -430,52 +479,60 @@ png_write_end(png_struct *png_ptr, png_info *info_ptr)
 #endif
 #ifdef PNG_WRITE_TEXT_SUPPORTED
       /* Loop through comment chunks */
+#  ifdef __SAFE_C__
+      /* text holds max_text entries when allocated; the loop runs
+       * num_text <= max_text times. */
+      PNG_UNSAFE_BEGIN text_view = __unsafe_forge_bidi_indexable(png_text *,
+          info_ptr->text, ((size_t)((size_t)info_ptr->max_text) * sizeof(*((png_text *)0)))); PNG_UNSAFE_END;
+#  else
+      text_view = info_ptr->text;
+#  endif
       for (i = 0; i < info_ptr->num_text; i++)
       {
          png_debug2(2, "Writing trailer text chunk %d, type %d", i,
-             info_ptr->text[i].compression);
+             text_view[i].compression);
          /* An internationalized chunk? */
-         if (info_ptr->text[i].compression > 0)
+         if (text_view[i].compression > 0)
          {
 #ifdef PNG_WRITE_iTXt_SUPPORTED
             /* Write international chunk */
-            png_write_iTXt(png_ptr,
-                info_ptr->text[i].compression,
-                info_ptr->text[i].key,
-                info_ptr->text[i].lang,
-                info_ptr->text[i].lang_key,
-                info_ptr->text[i].text);
+            PNG_UNSAFE_BEGIN png_write_iTXt(png_ptr,
+                text_view[i].compression,
+                text_view[i].key,
+                text_view[i].lang,
+                text_view[i].lang_key,
+                text_view[i].text); PNG_UNSAFE_END; /* text key/lang/text are NUL-terminated, set by png_set_text */
             /* Mark this chunk as written */
-            if (info_ptr->text[i].compression == PNG_TEXT_COMPRESSION_NONE)
-               info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
+            if (text_view[i].compression == PNG_TEXT_COMPRESSION_NONE)
+               text_view[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
             else
-               info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
+               text_view[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
 #else
             png_warning(png_ptr, "Unable to write international text");
 #endif
          }
 
-         else if (info_ptr->text[i].compression >= PNG_TEXT_COMPRESSION_zTXt)
+         else if (text_view[i].compression >= PNG_TEXT_COMPRESSION_zTXt)
          {
 #ifdef PNG_WRITE_zTXt_SUPPORTED
             /* Write compressed chunk */
-            png_write_zTXt(png_ptr, info_ptr->text[i].key,
-                info_ptr->text[i].text, info_ptr->text[i].compression);
+            PNG_UNSAFE_BEGIN png_write_zTXt(png_ptr, text_view[i].key,
+                text_view[i].text, text_view[i].compression); PNG_UNSAFE_END; /* text key/text are NUL-terminated, set by png_set_text */
             /* Mark this chunk as written */
-            info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
+            text_view[i].compression = PNG_TEXT_COMPRESSION_zTXt_WR;
 #else
             png_warning(png_ptr, "Unable to write compressed text");
 #endif
          }
 
-         else if (info_ptr->text[i].compression == PNG_TEXT_COMPRESSION_NONE)
+         else if (text_view[i].compression == PNG_TEXT_COMPRESSION_NONE)
          {
 #ifdef PNG_WRITE_tEXt_SUPPORTED
             /* Write uncompressed chunk */
-            png_write_tEXt(png_ptr, info_ptr->text[i].key,
-                info_ptr->text[i].text, 0);
+            PNG_UNSAFE_BEGIN png_write_tEXt(png_ptr, text_view[i].key,
+                text_view[i].text, 0); PNG_UNSAFE_END; /* text key/text are NUL-terminated, set by png_set_text */
             /* Mark this chunk as written */
-            info_ptr->text[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
+            text_view[i].compression = PNG_TEXT_COMPRESSION_NONE_WR;
 #else
             png_warning(png_ptr, "Unable to write uncompressed text");
 #endif
@@ -486,7 +543,8 @@ png_write_end(png_struct *png_ptr, png_info *info_ptr)
 #ifdef PNG_WRITE_eXIf_SUPPORTED
       if ((info_ptr->valid & PNG_INFO_eXIf) != 0 &&
           (png_ptr->mode & PNG_WROTE_eXIf) == 0)
-         png_write_eXIf(png_ptr, info_ptr->exif, info_ptr->num_exif);
+         /* exif is nonnull when PNG_INFO_eXIf is valid (num_exif > 0). */
+         png_write_eXIf(png_ptr, forge_bytes(info_ptr->exif, info_ptr->num_exif), info_ptr->num_exif);
 #endif
 
 #ifdef PNG_WRITE_UNKNOWN_CHUNKS_SUPPORTED
@@ -530,11 +588,19 @@ png_convert_from_struct_tm(png_time *ptime, const struct tm * ttime)
 void
 png_convert_from_time_t(png_time *ptime, time_t ttime)
 {
+   struct tm tbuf_storage;
    struct tm *tbuf;
 
    png_debug(1, "in png_convert_from_time_t");
 
+#ifdef __SAFE_C__
+   if (gmtime_r(&ttime, &tbuf_storage) == NULL)
+      tbuf = NULL;
+   else
+      tbuf = &tbuf_storage;
+#else
    tbuf = gmtime(&ttime);
+#endif
    if (tbuf == NULL)
    {
       /* TODO: add a safe function which takes a png_ptr argument and raises
@@ -556,11 +622,12 @@ png_create_write_struct,(const char *user_png_ver, void *error_ptr,
     PNG_ALLOCATED)
 {
 #ifndef PNG_USER_MEM_SUPPORTED
-   png_struct *png_ptr = png_create_png_struct(user_png_ver, error_ptr,
-       error_fn, warn_fn, NULL, NULL, NULL);
+   png_struct * PNG_SINGLE png_ptr;
+   png_ptr = png_create_png_struct(user_png_ver, error_ptr,
+       error_fn, warn_fn, NULL, NULL, NULL); PNG_UNSAFE_END; /* NULL mem callbacks: use defaults */
 #else
    return png_create_write_struct_2(user_png_ver, error_ptr, error_fn,
-       warn_fn, NULL, NULL, NULL);
+       warn_fn, NULL, NULL, NULL); /* NULL mem callbacks: use defaults (declared _Nullable) */
 }
 
 /* Alternate initialize png_ptr structure, and allocate any memory needed */
@@ -621,7 +688,7 @@ png_create_write_struct_2,(const char *user_png_ver, void *error_ptr,
        * do it itself) avoiding setting the default function if it is not
        * required.
        */
-      png_set_write_fn(png_ptr, NULL, NULL, NULL);
+      PNG_UNSAFE_BEGIN png_set_write_fn(png_ptr, NULL, NULL, NULL); PNG_UNSAFE_END; /* NULL io callbacks: no I/O set yet, by design */
    }
 
    return png_ptr;
@@ -638,18 +705,21 @@ png_write_rows(png_struct *png_ptr, png_byte **row,
     png_uint_32 num_rows)
 {
    png_uint_32 i; /* row counter */
-   png_byte **rp; /* row pointer */
 
    png_debug(1, "in png_write_rows");
 
    if (png_ptr == NULL)
       return;
 
-   /* Loop through the rows */
-   for (i = 0, rp = row; i < num_rows; i++, rp++)
-   {
-      png_write_row(png_ptr, *rp);
-   }
+#ifdef __SAFE_C__
+   png_byte ** __bidi_indexable rp_view;
+   PNG_UNSAFE_BEGIN rp_view = __unsafe_forge_bidi_indexable(png_byte **,  row, ((size_t)(((size_t)(num_rows))) * sizeof(*((png_byte **)0)))); PNG_UNSAFE_END; /* row array has num_rows entries */
+#else
+   png_byte **rp_view = row;
+#endif
+   for (i = 0; i < num_rows; i++)
+      png_write_row(png_ptr, rp_view[i]);
+
 }
 
 /* Write the image.  You only need to call this function once, even
@@ -660,7 +730,6 @@ png_write_image(png_struct *png_ptr, png_byte **image)
 {
    png_uint_32 i; /* row index */
    int pass, num_pass; /* pass variables */
-   png_byte **rp; /* points to current row */
 
    if (png_ptr == NULL)
       return;
@@ -679,10 +748,15 @@ png_write_image(png_struct *png_ptr, png_byte **image)
    for (pass = 0; pass < num_pass; pass++)
    {
       /* Loop through image */
-      for (i = 0, rp = image; i < png_ptr->height; i++, rp++)
-      {
-         png_write_row(png_ptr, *rp);
-      }
+#ifdef __SAFE_C__
+      png_byte ** __bidi_indexable rp_view;
+      PNG_UNSAFE_BEGIN rp_view = __unsafe_forge_bidi_indexable(png_byte **,  image, ((size_t)(((size_t)(png_ptr->height))) * sizeof(*((png_byte **)0)))); PNG_UNSAFE_END; /* image array has height entries */
+#else
+      png_byte **rp_view = image;
+#endif
+      for (i = 0; i < png_ptr->height; i++)
+         png_write_row(png_ptr, rp_view[i]);
+
    }
 }
 
@@ -711,10 +785,17 @@ png_do_write_intrapixel(png_row_info *row_info, png_byte *row)
          else
             return;
 
-         for (i = 0, rp = row; i < row_width; i++, rp += bytes_per_pixel)
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable rp_view;
+         PNG_UNSAFE_BEGIN rp_view = __unsafe_forge_bidi_indexable(png_byte *, row, (size_t)row_width * (size_t)bytes_per_pixel); PNG_UNSAFE_END; /* row has row_width*bytes_per_pixel bytes */
+#else
+         png_byte *rp_view = row;
+#endif
+         for (i = 0; i < row_width; i++)
          {
-            *(rp)     = (png_byte)(*rp       - *(rp + 1));
-            *(rp + 2) = (png_byte)(*(rp + 2) - *(rp + 1));
+            png_uint_32 off = i * (png_uint_32)bytes_per_pixel;
+            rp_view[off]     = (png_byte)(rp_view[off]       - rp_view[off + 1]);
+            rp_view[off + 2] = (png_byte)(rp_view[off + 2] - rp_view[off + 1]);
          }
       }
 
@@ -733,17 +814,24 @@ png_do_write_intrapixel(png_row_info *row_info, png_byte *row)
          else
             return;
 
-         for (i = 0, rp = row; i < row_width; i++, rp += bytes_per_pixel)
+#ifdef __SAFE_C__
+         png_byte * __bidi_indexable rp_view;
+         PNG_UNSAFE_BEGIN rp_view = __unsafe_forge_bidi_indexable(png_byte *, row, (size_t)row_width * (size_t)bytes_per_pixel); PNG_UNSAFE_END; /* row has row_width*bytes_per_pixel bytes */
+#else
+         png_byte *rp_view = row;
+#endif
+         for (i = 0; i < row_width; i++)
          {
-            png_uint_32 s0   = (png_uint_32)(*(rp    ) << 8) | *(rp + 1);
-            png_uint_32 s1   = (png_uint_32)(*(rp + 2) << 8) | *(rp + 3);
-            png_uint_32 s2   = (png_uint_32)(*(rp + 4) << 8) | *(rp + 5);
+            png_uint_32 off = i * (png_uint_32)bytes_per_pixel;
+            png_uint_32 s0   = (png_uint_32)(rp_view[off    ] << 8) | rp_view[off + 1];
+            png_uint_32 s1   = (png_uint_32)(rp_view[off + 2] << 8) | rp_view[off + 3];
+            png_uint_32 s2   = (png_uint_32)(rp_view[off + 4] << 8) | rp_view[off + 5];
             png_uint_32 red  = (png_uint_32)((s0 - s1) & 0xffffL);
             png_uint_32 blue = (png_uint_32)((s2 - s1) & 0xffffL);
-            *(rp    ) = (png_byte)(red >> 8);
-            *(rp + 1) = (png_byte)red;
-            *(rp + 4) = (png_byte)(blue >> 8);
-            *(rp + 5) = (png_byte)blue;
+            rp_view[off    ] = (png_byte)(red >> 8);
+            rp_view[off + 1] = (png_byte)red;
+            rp_view[off + 4] = (png_byte)(blue >> 8);
+            rp_view[off + 5] = (png_byte)blue;
          }
       }
 #endif /* WRITE_16BIT */
@@ -897,14 +985,20 @@ png_write_row(png_struct *png_ptr, const png_byte *row)
    png_debug1(3, "row_info->rowbytes = %lu", (unsigned long)row_info.rowbytes);
 
    /* Copy user's row into buffer, leaving room for filter byte. */
-   memcpy(png_ptr->row_buf + 1, row, row_info.rowbytes);
+#ifdef __SAFE_C__
+   png_byte * __bidi_indexable row_buf_view;
+   PNG_UNSAFE_BEGIN row_buf_view = __unsafe_forge_bidi_indexable(png_byte *, png_ptr->row_buf, (size_t)row_info.rowbytes + 1); PNG_UNSAFE_END; /* row_buf allocated with rowbytes+1 bytes */
+#else
+   png_byte *row_buf_view = png_ptr->row_buf;
+#endif
+   PNG_MEMCPY_TO(row_buf_view + 1, row, row_info.rowbytes); /* Trusts: row_buf holds rowbytes+1 bytes (allocation above); row holds rowbytes bytes (caller contract) */
 
 #ifdef PNG_WRITE_INTERLACING_SUPPORTED
    /* Handle interlacing */
    if (png_ptr->interlaced && png_ptr->pass < 6 &&
        (png_ptr->transformations & PNG_INTERLACE) != 0)
    {
-      png_do_write_interlace(&row_info, png_ptr->row_buf + 1, png_ptr->pass);
+      png_do_write_interlace(&row_info, row_buf_view + 1, png_ptr->pass);
       /* This should always get caught above, but still ... */
       if (row_info.width == 0)
       {
@@ -941,7 +1035,7 @@ png_write_row(png_struct *png_ptr, const png_byte *row)
        (png_ptr->filter_type == PNG_INTRAPIXEL_DIFFERENCING))
    {
       /* Intrapixel differencing */
-      png_do_write_intrapixel(&row_info, png_ptr->row_buf + 1);
+      png_do_write_intrapixel(&row_info, row_buf_view + 1);
    }
 #endif
 
@@ -986,7 +1080,7 @@ png_write_flush(png_struct *png_ptr)
    if (png_ptr->row_number >= png_ptr->num_rows)
       return;
 
-   png_compress_IDAT(png_ptr, NULL, 0, Z_SYNC_FLUSH);
+   PNG_UNSAFE_BEGIN png_compress_IDAT(png_ptr, NULL, 0, Z_SYNC_FLUSH); PNG_UNSAFE_END; /* NULL row_data with length 0: flush only */
    png_ptr->flush_rows = 0;
    png_flush(png_ptr);
 }
@@ -1005,30 +1099,30 @@ png_write_destroy(png_struct *png_ptr)
    /* Free our memory.  png_free checks NULL for us. */
    png_free_buffer_list(png_ptr, &png_ptr->zbuffer_list);
    png_free(png_ptr, png_ptr->row_buf);
-   png_ptr->row_buf = NULL;
+      png_ptr->row_buf = NULL;
 #ifdef PNG_WRITE_FILTER_SUPPORTED
    png_free(png_ptr, png_ptr->prev_row);
    png_free(png_ptr, png_ptr->try_row);
    png_free(png_ptr, png_ptr->tst_row);
-   png_ptr->prev_row = NULL;
-   png_ptr->try_row = NULL;
-   png_ptr->tst_row = NULL;
+      png_ptr->prev_row = NULL;
+      png_ptr->try_row = NULL;
+      png_ptr->tst_row = NULL;
 #endif
 
 #ifdef PNG_SET_UNKNOWN_CHUNKS_SUPPORTED
    png_free(png_ptr, png_ptr->chunk_list);
-   png_ptr->chunk_list = NULL;
+      png_ptr->chunk_list = NULL;
 #endif
 
 #if defined(PNG_tRNS_SUPPORTED)
    /* Free the independent copy of trans_alpha owned by png_struct. */
    png_free(png_ptr, png_ptr->trans_alpha);
-   png_ptr->trans_alpha = NULL;
+      png_ptr->trans_alpha = NULL;
 #endif
 
    /* Free the independent copy of the palette owned by png_struct. */
    png_free(png_ptr, png_ptr->palette);
-   png_ptr->palette = NULL;
+      png_ptr->palette = NULL;
 
    /* The error handling and memory handling information is left intact at this
     * point: the jmp_buf may still have to be freed.  See png_destroy_png_struct
@@ -1056,7 +1150,7 @@ png_destroy_write_struct(png_struct **png_ptr_ptr, png_info **info_ptr_ptr)
       {
          png_destroy_info_struct(png_ptr, info_ptr_ptr);
 
-         *png_ptr_ptr = NULL;
+         PNG_UNSAFE_BEGIN *png_ptr_ptr = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
          png_write_destroy(png_ptr);
          png_destroy_png_struct(png_ptr);
       }
@@ -1175,14 +1269,20 @@ png_set_filter(png_struct *png_ptr, int method, int filters)
              png_ptr->width) + 1;
 
          if (png_ptr->try_row == NULL)
-            png_ptr->try_row = png_voidcast(png_byte *,
-                png_malloc(png_ptr, buf_size));
+#ifdef __SAFE_C__
+            png_ptr->try_row = png_alloc_bytes(png_malloc(png_ptr, buf_size)); /* fresh allocation */
+#else
+            png_ptr->try_row = png_voidcast(png_byte *, png_malloc(png_ptr, buf_size));
+#endif
 
          if (num_filters > 1)
          {
             if (png_ptr->tst_row == NULL)
-               png_ptr->tst_row = png_voidcast(png_byte *,
-                   png_malloc(png_ptr, buf_size));
+#ifdef __SAFE_C__
+               png_ptr->tst_row = png_alloc_bytes(png_malloc(png_ptr, buf_size)); /* fresh allocation */
+#else
+               png_ptr->tst_row = png_voidcast(png_byte *, png_malloc(png_ptr, buf_size));
+#endif
          }
       }
       png_ptr->do_filter = (png_byte)filters;
@@ -1499,7 +1599,8 @@ png_write_png(png_struct *png_ptr, png_info *info_ptr,
    /* ----------------------- end of transformations ------------------- */
 
    /* Write the bits */
-   png_write_image(png_ptr, info_ptr->row_pointers);
+   /* row_pointers is nonnull when the image rows are valid. */
+   PNG_UNSAFE_BEGIN png_write_image(png_ptr, info_ptr->row_pointers); PNG_UNSAFE_END;
 
    /* It is REQUIRED to call this to finish writing the rest of the file */
    png_write_end(png_ptr, info_ptr);
@@ -1553,17 +1654,19 @@ png_write_frame_tail(png_struct *png_ptr, png_info *info_ptr)
 static int
 png_image_write_init(png_image *image)
 {
-   png_struct *png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, image,
-       png_safe_error, png_safe_warning);
+   png_struct * PNG_SINGLE png_ptr;
+   PNG_UNSAFE_BEGIN png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, image,
+       png_safe_error, png_safe_warning); PNG_UNSAFE_END; /* image passed as error_ptr only, never written through void* */
 
    if (png_ptr != NULL)
    {
-      png_info *info_ptr = png_create_info_struct(png_ptr);
+      png_info * PNG_SINGLE info_ptr = png_create_info_struct(png_ptr);
 
       if (info_ptr != NULL)
       {
-         png_control *control = png_voidcast(png_control *,
-             png_malloc_warn(png_ptr, (sizeof *control)));
+         png_control * PNG_SINGLE control;
+         PNG_UNSAFE_BEGIN control = png_voidcast(png_control *,
+             png_malloc_warn(png_ptr, (sizeof *control))); PNG_UNSAFE_END; /* fresh allocation, type known */
 
          if (control != NULL)
          {
@@ -1578,10 +1681,10 @@ png_image_write_init(png_image *image)
          }
 
          /* Error clean up */
-         png_destroy_info_struct(png_ptr, &info_ptr);
+         PNG_UNSAFE_BEGIN png_destroy_info_struct(png_ptr, &info_ptr); PNG_UNSAFE_END; /* &info_ptr is single pointer to info struct */
       }
 
-      png_destroy_write_struct(&png_ptr, NULL);
+      PNG_UNSAFE_BEGIN png_destroy_write_struct(&png_ptr, NULL); PNG_UNSAFE_END; /* NULL info_ptr_ptr: no info struct to free */
    }
 
    return png_image_error(image, "png_image_write_: out of memory");
@@ -1615,14 +1718,23 @@ typedef struct
 static int
 png_write_image_16bit(void *argument)
 {
-   png_image_write_control *display = png_voidcast(png_image_write_control*,
-       argument);
+   png_image_write_control * PNG_SINGLE display;
+   PNG_UNSAFE_BEGIN display = png_voidcast(png_image_write_control*, argument); PNG_UNSAFE_END; /* callback argument, type known by caller */
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
+   png_struct *png_ptr;
+   /* image->opaque is set by the simplified write API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; PNG_UNSAFE_END;
 
+#ifdef __SAFE_C__
+   const png_uint_16 * __bidi_indexable input_row;
+   PNG_UNSAFE_BEGIN input_row = __unsafe_forge_bidi_indexable(const png_uint_16 *,  display->first_row, ((size_t)(((size_t)((size_t)(display->row_step < 0 ? -display->row_step/2 : display->row_step/2) * (size_t)image->height + (size_t)image->width * 5 + 2))) * sizeof(*((const png_uint_16 *)0)))); PNG_UNSAFE_END; /* input buffer: height rows, <=5 components/row */
+   png_uint_16 * __bidi_indexable output_row;
+   PNG_UNSAFE_BEGIN output_row = __unsafe_forge_bidi_indexable(png_uint_16 *,  display->local_row, ((size_t)(((size_t)((size_t)image->width * 5 + 2))) * sizeof(*((png_uint_16 *)0)))); PNG_UNSAFE_END; /* local_row allocated for one row, <=5 components/row */
+#else
    const png_uint_16 *input_row = png_voidcast(const png_uint_16 *,
        display->first_row);
    png_uint_16 *output_row = png_voidcast(png_uint_16 *, display->local_row);
+#endif
    png_uint_16 *row_end;
    unsigned int channels = (image->format & PNG_FORMAT_FLAG_COLOR) != 0 ?
        3 : 1;
@@ -1709,8 +1821,8 @@ png_write_image_16bit(void *argument)
          ++out_ptr;
       }
 
-      png_write_row(png_ptr,
-          png_voidcast(const png_byte *, display->local_row));
+      PNG_UNSAFE_BEGIN png_write_row(png_ptr,
+          png_voidcast(const png_byte *, display->local_row)); PNG_UNSAFE_END; /* local_row is png_byte buffer allocated above */
       input_row += display->row_step / 2;
    }
 
@@ -1775,14 +1887,23 @@ png_unpremultiply(png_uint_32 component, png_uint_32 alpha,
 static int
 png_write_image_8bit(void *argument)
 {
-   png_image_write_control *display = png_voidcast(png_image_write_control*,
-       argument);
+   png_image_write_control * PNG_SINGLE display;
+   PNG_UNSAFE_BEGIN display = png_voidcast(png_image_write_control*, argument); PNG_UNSAFE_END; /* callback argument, type known by caller */
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
+   png_struct *png_ptr;
+   /* image->opaque is set by the simplified write API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; PNG_UNSAFE_END;
 
+#ifdef __SAFE_C__
+   const png_uint_16 * __bidi_indexable input_row;
+   PNG_UNSAFE_BEGIN input_row = __unsafe_forge_bidi_indexable(const png_uint_16 *,  display->first_row, ((size_t)(((size_t)((size_t)(display->row_step < 0 ? -display->row_step/2 : display->row_step/2) * (size_t)image->height + (size_t)image->width * 5 + 2))) * sizeof(*((const png_uint_16 *)0)))); PNG_UNSAFE_END; /* input buffer: height rows, <=5 components/row */
+   png_byte * __bidi_indexable output_row;
+   PNG_UNSAFE_BEGIN output_row = __unsafe_forge_bidi_indexable(png_byte *, display->local_row, (size_t)image->width * 5 + 2); PNG_UNSAFE_END; /* local_row allocated for one row, <=5 components/row */
+#else
    const png_uint_16 *input_row = png_voidcast(const png_uint_16 *,
        display->first_row);
    png_byte *output_row = png_voidcast(png_byte *, display->local_row);
+#endif
    png_uint_32 y = image->height;
    unsigned int channels = (image->format & PNG_FORMAT_FLAG_COLOR) != 0 ?
        3 : 1;
@@ -1835,8 +1956,8 @@ png_write_image_8bit(void *argument)
             ++out_ptr;
          } /* while out_ptr < row_end */
 
-         png_write_row(png_ptr, png_voidcast(const png_byte *,
-             display->local_row));
+         PNG_UNSAFE_BEGIN png_write_row(png_ptr, png_voidcast(const png_byte *,
+             display->local_row)); PNG_UNSAFE_END; /* local_row is png_byte buffer allocated above */
          input_row += display->row_step / 2;
       } /* while y */
    }
@@ -1873,7 +1994,7 @@ static void
 png_image_set_PLTE(png_image_write_control *display)
 {
    png_image *image = display->image;
-   const void *cmap = display->colormap;
+   const void * PNG_SINGLE cmap = display->colormap;
    int entries = image->colormap_entries > 256 ? 256 :
        (int)image->colormap_entries;
 
@@ -1909,8 +2030,12 @@ png_image_set_PLTE(png_image_write_control *display)
        */
       if ((format & PNG_FORMAT_FLAG_LINEAR) != 0)
       {
+#ifdef __SAFE_C__
+         const png_uint_16 * __bidi_indexable entry;
+         PNG_UNSAFE_BEGIN entry = __unsafe_forge_bidi_indexable(const png_uint_16 *,  png_voidcast(const png_uint_16 *, cmap), ((size_t)(((size_t)((size_t)entries * (size_t)channels))) * sizeof(*((const png_uint_16 *)0)))); PNG_UNSAFE_END; /* colormap has entries*channels u16 values */
+#else
          const png_uint_16 *entry = png_voidcast(const png_uint_16 *, cmap);
-
+#endif
          entry += (unsigned int)i * channels;
 
          if ((channels & 1) != 0) /* no alpha */
@@ -1965,8 +2090,12 @@ png_image_set_PLTE(png_image_write_control *display)
 
       else /* Color-map has sRGB values */
       {
+#ifdef __SAFE_C__
+         const png_byte * __bidi_indexable entry;
+         PNG_UNSAFE_BEGIN entry = __unsafe_forge_bidi_indexable(const png_byte *, png_voidcast(const png_byte *, cmap), (size_t)entries * (size_t)channels); PNG_UNSAFE_END; /* colormap has entries*channels bytes */
+#else
          const png_byte *entry = png_voidcast(const png_byte *, cmap);
-
+#endif
          entry += (unsigned int)i * channels;
 
          switch (channels)
@@ -2005,12 +2134,13 @@ png_image_set_PLTE(png_image_write_control *display)
 #     undef bgr
 #   endif
 
-   png_set_PLTE(image->opaque->png_ptr, image->opaque->info_ptr, palette,
-       entries);
+   /* image->opaque is set by the simplified write API. */
+   PNG_UNSAFE_BEGIN png_set_PLTE(image->opaque->png_ptr, image->opaque->info_ptr, palette,
+       entries); PNG_UNSAFE_END;
 
    if (num_trans > 0)
-      png_set_tRNS(image->opaque->png_ptr, image->opaque->info_ptr, tRNS,
-          num_trans, NULL);
+      PNG_UNSAFE_BEGIN png_set_tRNS(image->opaque->png_ptr, image->opaque->info_ptr, tRNS,
+          num_trans, NULL); PNG_UNSAFE_END; /* NULL trans_color: palette tRNS only */
 
    image->colormap_entries = (png_uint_32)entries;
 }
@@ -2018,11 +2148,13 @@ png_image_set_PLTE(png_image_write_control *display)
 static int
 png_image_write_main(void *argument)
 {
-   png_image_write_control *display = png_voidcast(png_image_write_control*,
-       argument);
+   png_image_write_control * PNG_SINGLE display;
+   PNG_UNSAFE_BEGIN display = png_voidcast(png_image_write_control*, argument); PNG_UNSAFE_END; /* callback argument, type known by caller */
    png_image *image = display->image;
-   png_struct *png_ptr = image->opaque->png_ptr;
-   png_info *info_ptr = image->opaque->info_ptr;
+   png_struct *png_ptr;
+   png_info *info_ptr;
+   /* image->opaque is set by the simplified write API before this runs. */
+   PNG_UNSAFE_BEGIN png_ptr = image->opaque->png_ptr; info_ptr = image->opaque->info_ptr; PNG_UNSAFE_END;
    png_uint_32 format = image->format;
 
    /* The following four ints are actually booleans */
@@ -2064,15 +2196,15 @@ png_image_write_main(void *argument)
              */
             if (image->height >
                 0xffffffffU/PNG_IMAGE_PIXEL_COMPONENT_SIZE(image->format)/check)
-               png_error(image->opaque->png_ptr, "memory image too large");
+               png_error(png_ptr, "memory image too large");
          }
 
          else
-            png_error(image->opaque->png_ptr, "supplied row stride too small");
+            png_error(png_ptr, "supplied row stride too small");
       }
 
       else
-         png_error(image->opaque->png_ptr, "image row stride too large");
+         png_error(png_ptr, "image row stride too large");
    }
 
    /* Set the required transforms then write the rows in the correct order. */
@@ -2091,7 +2223,7 @@ png_image_write_main(void *argument)
       }
 
       else
-         png_error(image->opaque->png_ptr,
+         png_error(png_ptr,
              "no color-map for color-mapped image");
    }
 
@@ -2178,7 +2310,12 @@ png_image_write_main(void *argument)
       png_error(png_ptr, "png_write_image: unsupported transformation");
 
    {
+#ifdef __SAFE_C__
+      const png_byte * __bidi_indexable row;
+      PNG_UNSAFE_BEGIN row = __unsafe_forge_bidi_indexable(const png_byte *, display->buffer, (size_t)(display->row_stride < 0 ? -display->row_stride : display->row_stride) * (size_t)image->height + (size_t)image->width * 8 + 2); PNG_UNSAFE_END; /* input buffer: height rows */
+#else
       const png_byte *row = png_voidcast(const png_byte *, display->buffer);
+#endif
       ptrdiff_t row_step = display->row_stride;
 
       if (linear != 0)
@@ -2211,16 +2348,25 @@ png_image_write_main(void *argument)
     */
    if (linear != 0 && (alpha != 0 || display->convert_to_8bit != 0))
    {
+#ifdef __SAFE_C__
+      png_byte * PNG_SINGLE row = png_alloc_bytes(png_malloc(png_ptr,
+          png_get_rowbytes(png_ptr, info_ptr)));
+#else
       png_byte *row = png_voidcast(png_byte *, png_malloc(png_ptr,
           png_get_rowbytes(png_ptr, info_ptr)));
+#endif
       int result;
 
       display->local_row = row;
       if (write_16bit != 0)
-         result = png_safe_execute(image, png_write_image_16bit, display);
+      {
+         PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_write_image_16bit, display); PNG_UNSAFE_END; /* display is the callback argument, identity preserved */
+      }
       else
-         result = png_safe_execute(image, png_write_image_8bit, display);
-      display->local_row = NULL;
+      {
+         PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_write_image_8bit, display); PNG_UNSAFE_END; /* display is the callback argument, identity preserved */
+      }
+      PNG_UNSAFE_BEGIN display->local_row = NULL; PNG_UNSAFE_END; /* NULL store; target _Nullable deferred (SAFE-C-PORT.md) */
 
       png_free(png_ptr, row);
 
@@ -2234,7 +2380,12 @@ png_image_write_main(void *argument)
     */
    else
    {
+#ifdef __SAFE_C__
+      const png_byte * __bidi_indexable row;
+      PNG_UNSAFE_BEGIN row = __unsafe_forge_bidi_indexable(const png_byte *, display->first_row, (size_t)(display->row_step < 0 ? -display->row_step : display->row_step) * (size_t)image->height + (size_t)image->width * 8 + 2); PNG_UNSAFE_END; /* input buffer: height rows */
+#else
       const png_byte *row = png_voidcast(const png_byte *, display->first_row);
+#endif
       ptrdiff_t row_step = display->row_step;
       png_uint_32 y = image->height;
 
@@ -2252,8 +2403,10 @@ png_image_write_main(void *argument)
 static void
 image_memory_write(png_struct *png_ptr, png_byte *data, size_t size)
 {
-   png_image_write_control *display = png_voidcast(png_image_write_control*,
-       png_ptr->io_ptr/*backdoor: png_get_io_ptr(png_ptr)*/);
+   png_image_write_control * PNG_SINGLE display;
+   PNG_UNSAFE_BEGIN display = png_voidcast(png_image_write_control*, png_ptr->io_ptr/*backdoor: png_get_io_ptr(png_ptr)*/); PNG_UNSAFE_END; /* callback argument, type known by caller */
+   if (display == NULL)
+      return; /* io_ptr is not the control struct; nothing to write */
    size_t ob = display->output_bytes;
 
    /* Check for overflow; this should never happen: */
@@ -2263,7 +2416,15 @@ image_memory_write(png_struct *png_ptr, png_byte *data, size_t size)
       if (size > 0)
       {
          if (display->memory_bytes >= ob+size) /* writing */
+         {
+#ifdef __SAFE_C__
+            png_byte * __bidi_indexable mem_view;
+            PNG_UNSAFE_BEGIN mem_view = __unsafe_forge_bidi_indexable(png_byte *, display->memory, display->memory_bytes); PNG_UNSAFE_END; /* memory buffer has memory_bytes bytes, checked above */
+            PNG_MEMCPY_TO(mem_view+ob, data, size); /* Trusts: memory buffer has memory_bytes bytes (checked above); data holds size bytes (caller contract) */
+#else
             memcpy(display->memory+ob, data, size);
+#endif
+         }
 
          /* Always update the size: */
          display->output_bytes = ob+size;
@@ -2283,17 +2444,17 @@ image_memory_flush(png_struct *png_ptr)
 static int
 png_image_write_memory(void *argument)
 {
-   png_image_write_control *display = png_voidcast(png_image_write_control*,
-       argument);
+   png_image_write_control * PNG_SINGLE display;
+   PNG_UNSAFE_BEGIN display = png_voidcast(png_image_write_control*, argument); PNG_UNSAFE_END; /* callback argument, type known by caller */
 
    /* The rest of the memory-specific init and write_main in an error protected
     * environment.  This case needs to use callbacks for the write operations
     * since libpng has no built in support for writing to memory.
     */
-   png_set_write_fn(display->image->opaque->png_ptr, display/*io_ptr*/,
-       image_memory_write, image_memory_flush);
+   PNG_UNSAFE_BEGIN png_set_write_fn(display->image->opaque->png_ptr, display/*io_ptr*/,
+       image_memory_write, image_memory_flush); PNG_UNSAFE_END; /* display stored as io_ptr, retrieved by same cast */
 
-   return png_image_write_main(display);
+   PNG_UNSAFE_BEGIN return png_image_write_main(display); PNG_UNSAFE_END; /* display passed through, identity preserved */
 }
 
 int
@@ -2323,11 +2484,15 @@ png_image_write_to_memory(png_image *image, void *memory,
             display.row_stride = row_stride;
             display.colormap = colormap;
             display.convert_to_8bit = convert_to_8bit;
+#ifdef __SAFE_C__
+            display.memory = png_alloc_bytes(memory); /* caller-supplied output buffer */
+#else
             display.memory = png_voidcast(png_byte *, memory);
+#endif
             display.memory_bytes = *memory_bytes;
             display.output_bytes = 0;
 
-            result = png_safe_execute(image, png_image_write_memory, &display);
+            PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_image_write_memory, &display); PNG_UNSAFE_END; /* &display is callback argument, identity preserved */
             png_image_free(image);
 
             /* write_memory returns true even if we ran out of buffer. */
@@ -2381,7 +2546,7 @@ png_image_write_to_stdio(png_image *image, FILE *file, int convert_to_8bit,
              * than this and we haven't changed the standard IO functions so
              * this saves a 'safe' function.
              */
-            image->opaque->png_ptr->io_ptr = file;
+            PNG_UNSAFE_BEGIN image->opaque->png_ptr->io_ptr = file; PNG_UNSAFE_END; /* FILE* stored as io_ptr, used only by stdio write fn */
 
             memset(&display, 0, (sizeof display));
             display.image = image;
@@ -2390,7 +2555,7 @@ png_image_write_to_stdio(png_image *image, FILE *file, int convert_to_8bit,
             display.colormap = colormap;
             display.convert_to_8bit = convert_to_8bit;
 
-            result = png_safe_execute(image, png_image_write_main, &display);
+            PNG_UNSAFE_BEGIN result = png_safe_execute(image, png_image_write_main, &display); PNG_UNSAFE_END; /* &display is callback argument, identity preserved */
             png_image_free(image);
             return result;
          }
@@ -2449,8 +2614,12 @@ png_image_write_to_file(png_image *image, const char *file_name,
                (void)remove(file_name);
                /* The image has already been cleaned up; this is just used to
                 * set the error (because the original write succeeded).
+                * png_image_error_errno appends the errno number: safecc
+                * rejects strerror() (data race on its shared static buffer).
                 */
-               return png_image_error(image, strerror(error));
+               return png_image_error_errno(image,
+                   "png_image_write_to_file: error writing file",
+                   (unsigned long)/*SAFE*/error);
             }
 
             else
@@ -2463,7 +2632,9 @@ png_image_write_to_file(png_image *image, const char *file_name,
          }
 
          else
-            return png_image_error(image, strerror(errno));
+            return png_image_error_errno(image,
+                "png_image_write_to_file: cannot open file",
+                (unsigned long)/*SAFE*/errno);
       }
 
       else

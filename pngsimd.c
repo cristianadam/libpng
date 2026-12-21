@@ -137,7 +137,7 @@ png_target_do_expand_palette(png_struct *pp, png_row_info *rip)
     */
    return ((pp->options >> PNG_TARGET_SPECIFIC_CODE) & 3) == PNG_OPTION_ON &&
       (pp->target_state & png_target_expand_palette) != 0 &&
-      png_target_do_expand_palette_impl(pp, rip, pp->row_buf + 1,
+      png_target_do_expand_palette_impl(pp, rip, pp->row_buf,
             pp->palette, pp->trans_alpha, pp->num_trans);
 }
 #endif /* EXPAND_PALETTE */
